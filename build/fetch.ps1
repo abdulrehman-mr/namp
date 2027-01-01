@@ -13,16 +13,18 @@ $UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like
 
 $Versions = @{
     Apache     = '2.4.71-261112'
-    Php83      = '8.3.37'
-    Php85      = '8.5.13'
+    Php83      = '8.3.38'
+    Php85      = '8.5.14'
+    Php86      = '8.6.1'
     MariaDB    = '11.8.10'
     PhpMyAdmin = '5.2.3'
 }
 
 $Items = @(
     @{ Name='apache.zip';     Url="https://www.apachelounge.com/download/VS18/binaries/httpd-$($Versions.Apache)-Win64-VS18.zip"; Sha=$null },
-    @{ Name='php.zip';        Url="https://windows.php.net/downloads/releases/php-$($Versions.Php83)-Win32-vs16-x64.zip"; Sha='07984bdcfd4391888954c2e73b1cf2c0d403cfa5fd8cb32ad60ddcd854c6b7de' },
-    @{ Name='php85.zip';      Url="https://windows.php.net/downloads/releases/php-$($Versions.Php85)-Win32-vs17-x64.zip"; Sha='792fe1553895ee98f9bc3c9d50c539910f7d0066676a6523207ca91429d4d475' },
+    @{ Name="php-$($Versions.Php83).zip"; Url="https://downloads.php.net/~windows/releases/php-$($Versions.Php83)-Win32-vs16-x64.zip"; Sha='302f54e27d56df546f88ed684263d0197a5c2aa091fa09499125058a06d047a7' },
+    @{ Name="php-$($Versions.Php85).zip"; Url="https://downloads.php.net/~windows/releases/php-$($Versions.Php85)-Win32-vs17-x64.zip"; Sha='4240f63b893efe5c1096a943ad15f2086423e6a72337d8087d33255b8fcc00c3' },
+    @{ Name="php-$($Versions.Php86).zip"; Url="https://downloads.php.net/~windows/releases/php-$($Versions.Php86)-Win32-vs18-x64.zip"; Sha='b58fccc4c81ef0e147a8e25f737a37911febdb8ace76408d3f0c867d849256a6' },
     @{ Name='mariadb.zip';    Url="https://archive.mariadb.org/mariadb-$($Versions.MariaDB)/winx64-packages/mariadb-$($Versions.MariaDB)-winx64.zip"; Sha='05d04b46763ea3dc9111bfc82dc061e0a158c682a73d31ba34b13f2653c88d17' },
     @{ Name='phpmyadmin.zip'; Url="https://files.phpmyadmin.net/phpMyAdmin/$($Versions.PhpMyAdmin)/phpMyAdmin-$($Versions.PhpMyAdmin)-all-languages.zip"; Sha='pma' },
     @{ Name='vc_redist.x64.exe'; Url='https://aka.ms/vc14/vc_redist.x64.exe'; Sha=$null },
@@ -68,12 +70,12 @@ Remove-Item (Join-Path $Stage 'apache\htdocs\*') -Recurse -Force -ErrorAction Si
 Remove-Item (Join-Path $Stage 'apache\manual') -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $Stage 'apache\logs\*') -Recurse -Force -ErrorAction SilentlyContinue
 
-# PHP: zip contents are flat. Both versions ship; the user picks one in Settings.
+# PHP: zip contents are flat. All versions ship; the user picks one in Settings.
 New-Item -ItemType Directory -Force (Join-Path $Stage 'php') | Out-Null
-$p = Expand-Fresh 'php.zip' 'php83'
-Move-Item $p (Join-Path $Stage 'php\8.3')
-$p = Expand-Fresh 'php85.zip' 'php85'
-Move-Item $p (Join-Path $Stage 'php\8.5')
+foreach ($b in '8.3','8.5','8.6') {
+    $p = Expand-Fresh "php-$($Versions["Php$($b.Replace('.',''))"]).zip" "php$b"
+    Move-Item $p (Join-Path $Stage "php\$b")
+}
 
 # MariaDB: zip contains mariadb-x.y.z-winx64\
 $m = Expand-Fresh 'mariadb.zip' 'mariadb'
@@ -93,7 +95,7 @@ Move-Item $qdir.FullName (Join-Path $Stage 'phpmyadmin')
 Copy-Item (Join-Path $Dl 'vc_redist.x64.exe') (Join-Path $Stage 'vc_redist.x64.exe')
 
 # CA bundle so PHP (curl/openssl/composer) can make HTTPS requests out of the box
-foreach ($pv in '8.3','8.5') {
+foreach ($pv in '8.3','8.5','8.6') {
     New-Item -ItemType Directory -Force (Join-Path $Stage "php\$pv\extras\ssl") | Out-Null
     Copy-Item (Join-Path $Dl 'cacert.pem') (Join-Path $Stage "php\$pv\extras\ssl\cacert.pem")
 }

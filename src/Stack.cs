@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -202,12 +202,16 @@ namespace Namp
     static class Versions
     {
         public static string Apache = "2.4";
-        public static string Php85 = "8.5", Php83 = "8.3";
+        /// <summary>The PHP branches NAMP ships (folders php\8.6, php\8.5, php\8.3), newest first.</summary>
+        public static readonly string[] PhpBranches = { "8.6", "8.5", "8.3" };
+        static readonly Dictionary<string, string> phpFull = new Dictionary<string, string>();
+        /// <summary>"8.5" -> "8.5.14"</summary>
+        public static string PhpFull(string branch) { string v; return phpFull.TryGetValue(branch, out v) ? v : branch; }
         /// <summary>Full version of the PHP build currently selected in Settings.</summary>
-        public static string Php { get { return Settings.Current.PhpVersion == "8.3" ? Php83 : Php85; } }
+        public static string Php { get { return PhpFull(Settings.Current.PhpVersion ?? "8.5"); } }
         public static string MariaDb = "11.8";
         public static string PhpMyAdmin = "5.2";
-        public const string Namp = "1.0.0";
+        public const string Namp = "1.0.1";
 
         public static void Load()
         {
@@ -217,8 +221,7 @@ namespace Namp
                 if (!File.Exists(f)) return;
                 string json = File.ReadAllText(f);
                 Apache = Get(json, "Apache", Apache).Split('-')[0];
-                Php85 = Get(json, "Php85", Get(json, "Php", Php85));
-                Php83 = Get(json, "Php83", Php83);
+                foreach (var b in PhpBranches) phpFull[b] = Get(json, "Php" + b.Replace(".", ""), b);
                 MariaDb = Get(json, "MariaDB", MariaDb);
                 PhpMyAdmin = Get(json, "PhpMyAdmin", PhpMyAdmin);
             }
@@ -239,7 +242,8 @@ namespace Namp
     {
         public static readonly ApacheServer Apache = new ApacheServer();
         public static readonly MariaDb Db = new MariaDb();
-        public static Func<string, string, bool> Confirm = (t, m) => true;
+        /// <summary>Asks the user: title, text, label of the "yes" button.</summary>
+        public static Func<string, string, string, bool> Confirm = (t, m, yes) => true;
         public static bool TestMode;
         /// <summary>
         /// True when this process may do admin work itself (NAMP Helper service, an elevated NAMP, or the self-test).
@@ -297,7 +301,7 @@ namespace Namp
             {
                 if (Confirm("Finish NAMP setup",
                     "NAMP needs to finish a one-time setup: register its database service and the small \"NAMP Helper\" " +
-                    "service that manages local domains and HTTPS.\n\nWindows will ask for permission once. After that NAMP runs without administrator rights.\n\nContinue?"))
+                    "service that manages local domains and HTTPS.\n\nWindows asks for permission once. After that NAMP runs without administrator rights.", "Continue"))
                     Helper.RunElevatedSetup();
                 if (!Helper.IsInstalled(MariaDb.ServiceName))
                 {
@@ -319,6 +323,7 @@ namespace Namp
             }
 
             CheckPhp();
+            if (!TestMode) Configs.EnsurePhpOnPath();
             if (Privileged && !TestMode) SyncHosts();
 
             var snap = Backups.LatestSnapshot();
@@ -394,7 +399,7 @@ namespace Namp
                 {
                     Apache.ExpectedRunning = false;
                     Log.Error("apache", "Apache stopped unexpectedly!");
-                    foreach (var l in Util.TailLines(Paths.ApacheErrorLog, 5)) Log.Error("apache", l);
+                    foreach (var l in Util.TailLines(Paths.ApacheErrorLog, 5).Where(l => !l.Contains(":notice]"))) Log.Error("apache", l); // notices are normal start messages
                     if (Settings.Current.AutoRestart && Allow(apacheRestarts))
                         RunOp("restart Apache", () => { Log.Info("apache", "Restarting Apache automatically..."); StartApache(); });
                 }
@@ -469,8 +474,28 @@ namespace Namp
 
             root = (root ?? "").Trim().Trim('"');
             if (root.Length == 0) root = Path.Combine(Paths.Www, domain.Substring(0, domain.LastIndexOf('.')));
-            if (!Path.IsPathRooted(root)) return "Choose a full folder path, e.g. D:\\Projects\\myshop";
-            root = Path.GetFullPath(root);
+            bool isUrl = root.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || root.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            if (!isUrl && !Path.IsPathRooted(root)) return "Choose a full folder path (e.g. D:\\Projects\\myshop) or an address to forward to (e.g. http://127.0.0.1:8780)";
+            string proxy = null;
+            if (root.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || root.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                Uri u;
+                if (!Uri.TryCreate(root, UriKind.Absolute, out u) || string.IsNullOrEmpty(u.Host))
+                    return "\"" + root + "\" is not a valid address. Use something like http://127.0.0.1:8780";
+                if (u.Host == domain || Settings.Current.Domains.Any(x => x.Domain == u.Host) ||
+                    u.IsLoopback && (u.Port == Settings.Current.ApachePort || u.Port == Settings.Current.HttpsPort))
+                    return "That address is NAMP itself, so the site would forward to itself forever. Use the address of your dev server, e.g. http://127.0.0.1:5173";
+                proxy = u.GetLeftPart(UriPartial.Authority) + u.AbsolutePath.TrimEnd('/');
+                Settings.Current.Domains.Add(new DomainEntry { Domain = domain, Root = proxy, ProxyTarget = proxy });
+                Settings.Current.Normalize();
+                Settings.Current.Domains.Sort((a, b) => string.Compare(a.Domain, b.Domain, StringComparison.Ordinal));
+                Settings.Current.Save();
+                WaitForHelper(domain);
+                ApplyDomains();
+                Log.Ok("domains", "Created " + Settings.Current.UrlFor(domain) + " -> forwards to " + proxy);
+                return null;
+            }
+            root = LaravelPublic(Path.GetFullPath(root));
             try
             {
                 Directory.CreateDirectory(root);
@@ -480,6 +505,7 @@ namespace Namp
             catch (Exception ex) { return "Cannot use that folder: " + ex.Message; }
 
             Settings.Current.Domains.Add(new DomainEntry { Domain = domain, Root = root });
+            Settings.Current.Normalize(); // assigns the site its network port
             Settings.Current.Domains.Sort((a, b) => string.Compare(a.Domain, b.Domain, StringComparison.Ordinal));
             Settings.Current.Save();
             WaitForHelper(domain);
@@ -488,12 +514,46 @@ namespace Namp
             return null;
         }
 
+        /// <summary>Laravel (and similar) projects must be served from their public folder.</summary>
+        static string LaravelPublic(string root)
+        {
+            try
+            {
+                string pub = Path.Combine(root, "public");
+                if (File.Exists(Path.Combine(root, "artisan")) && File.Exists(Path.Combine(pub, "index.php")))
+                {
+                    Log.Info("domains", "Laravel project detected - serving its public folder.");
+                    return pub;
+                }
+            }
+            catch { }
+            return root;
+        }
+
+        /// <summary>Changes the folder localhost serves; null or the www folder = back to the default.</summary>
+        public static string ChangeLocalhostRoot(string root)
+        {
+            if (!string.IsNullOrEmpty(root))
+            {
+                if (!Directory.Exists(root)) return "Folder does not exist.";
+                root = LaravelPublic(Path.GetFullPath(root));
+                if (string.Equals(root.TrimEnd('\\'), Path.GetFullPath(Paths.Www).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) root = null;
+            }
+            Settings.Current.LocalhostRoot = string.IsNullOrEmpty(root) ? null : root;
+            Settings.Current.Save();
+            ApplyDomains();
+            Log.Ok("domains", "localhost now serves " + Settings.Current.LocalhostDir());
+            return null;
+        }
+
         public static string ChangeDomainRoot(string domain, string root)
         {
+            if (domain == "localhost") return ChangeLocalhostRoot(root);
             var d = Settings.Current.Domains.FirstOrDefault(x => x.Domain == domain);
             if (d == null) return "Domain not found.";
             if (!Directory.Exists(root)) return "Folder does not exist.";
-            d.Root = Path.GetFullPath(root);
+            d.Root = LaravelPublic(Path.GetFullPath(root));
+            d.ProxyTarget = null; // a folder replaces any forwarding
             Settings.Current.Save();
             ApplyDomains();
             Log.Ok("domains", domain + " now serves " + d.Root);

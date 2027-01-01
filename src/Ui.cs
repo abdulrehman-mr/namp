@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Linq;
@@ -29,16 +30,29 @@ namespace Namp
         public static readonly Color Blue = Hex("#2563EB");
         public static readonly Color BlueSoft = Hex("#E0ECFF");
         public static readonly Color GraySoft = Hex("#F1F0EE");
+        public static readonly Color RowHover = Hex("#FAFAF9");
+        public static readonly Color Track = Hex("#D6D3D1");
 
         public static readonly Font Base = new Font("Segoe UI", 9.75f);
         public static readonly Font Semi = new Font("Segoe UI Semibold", 9.75f);
         public static readonly Font Small = new Font("Segoe UI", 8.75f);
         public static readonly Font H2 = new Font("Segoe UI Semibold", 11.5f);
+        public static readonly Font SmallSemi = new Font("Segoe UI Semibold", 8.75f);
         public static readonly Font Title = new Font("Segoe UI Semilight", 21f);
         public static readonly Font Brand = new Font("Segoe UI Semibold", 13.5f);
         public static readonly Font Mono = new Font("Consolas", 9.5f);
         public static readonly Font Icon = IconFont(11f);
         public static readonly Font IconBig = IconFont(14f);
+        public static readonly Font IconSmall = IconFont(8f);
+
+        /// <summary>Base for text boxes. Windows rounds their font size down but all other text up, so this one has the exact pixel size.</summary>
+        public static readonly Font Field = FieldFont();
+
+        static Font FieldFont()
+        {
+            using (var g = Graphics.FromHwnd(IntPtr.Zero))
+                return new Font(Base.FontFamily, (float)Math.Ceiling(Base.SizeInPoints * g.DpiY / 72f - 0.01f), GraphicsUnit.Pixel);
+        }
 
         static Font IconFont(float size)
         {
@@ -59,9 +73,11 @@ namespace Namp
         public const string Home = "", Globe = "", Database = "", Logs = "", Settings = "";
         public const string Play = "", Stop = "", Open = "", Folder = "", Add = "", Delete = "";
         public const string Restore = "", Backup = "", Lock = "", Activity = "", Refresh = "", Doc = "";
+        public const string Check = "\uE73E", ChevronDown = "\uE70D", Warning = "\uE7BA", Info = "\uE946", Question = "\uE9CE", Done = "\uE930";
+        public const string Copy = "\uE8C8", Phone = "\uE8EA", Forward = "\uE8AB", Undo = "\uE7A7", Clock = "\uE823", Explorer = "\uEC50";
     }
 
-    enum BtnKind { Soft, Primary, Dark, Success, Danger }
+    enum BtnKind { Soft, Primary, Dark, Tint, Danger }
 
     static class Ui
     {
@@ -83,30 +99,94 @@ namespace Namp
             return p;
         }
 
+        /// <summary>Paints a button; glyph and the drop-down arrow are optional.</summary>
+        public static void PaintButton(Graphics g, Rectangle r, string text, Font font, string glyph, bool drop, BtnKind kind, bool hover, bool down, bool enabled, bool center)
+        {
+            Color fill, fore, stroke;
+            switch (kind)
+            {
+                case BtnKind.Primary: fill = hover ? Theme.AccentHover : Theme.Accent; fore = Color.White; stroke = fill; break;
+                case BtnKind.Dark: fill = hover ? Theme.DarkHover : Theme.Dark; fore = Color.White; stroke = fill; break;
+                case BtnKind.Tint: fill = hover ? ColorTranslator.FromHtml("#FFE2D1") : Theme.AccentSoft; fore = hover ? Theme.AccentHover : Theme.Accent; stroke = fill; break;
+                case BtnKind.Danger: fill = hover ? ColorTranslator.FromHtml("#B91C1C") : Theme.Red; fore = Color.White; stroke = fill; break;
+                default: fill = hover ? Theme.Hover : Color.White; fore = Theme.Text; stroke = Theme.Border; break;
+            }
+            if (down) fill = ControlPaint.Dark(fill, 0.03f);
+            if (!enabled) { fill = Theme.GraySoft; fore = Theme.Faint; stroke = Theme.GraySoft; }
+            var smooth = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var path = Round(new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1.5f, r.Height - 1.5f), S(8)))
+            {
+                using (var b = new SolidBrush(fill)) g.FillPath(b, path);
+                using (var p = new Pen(stroke)) g.DrawPath(p, path);
+            }
+            g.SmoothingMode = smooth;
+
+            const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping;
+            int icon = glyph != null ? S(24) : 0, arrow = drop ? S(18) : 0;
+            int w = TextRenderer.MeasureText(g, text, font, r.Size, flags).Width;
+            int x = center ? r.X + Math.Max(S(4), (r.Width - w - icon - arrow) / 2) : r.X + S(13);
+            if (glyph != null) TextRenderer.DrawText(g, glyph, Theme.Icon, new Rectangle(x, r.Y, S(18), r.Height), fore, flags | TextFormatFlags.HorizontalCenter);
+            TextRenderer.DrawText(g, text, font, new Rectangle(x + icon, r.Y, w + S(4), r.Height), fore, flags);
+            if (drop) TextRenderer.DrawText(g, Glyph.ChevronDown, Theme.IconSmall, new Rectangle(x + icon + w + S(8), r.Y + S(1), S(12), r.Height), kind == BtnKind.Soft ? Theme.Muted : fore, flags);
+        }
+
+        static readonly Dictionary<Font, int> lineHeights = new Dictionary<Font, int>();
+
+        /// <summary>Height one line of text really needs. Font.Height is too small on enlarged screens and cuts off letters like g and p.</summary>
+        public static int LineHeight(Font font)
+        {
+            int h;
+            if (!lineHeights.TryGetValue(font, out h))
+                lineHeights[font] = h = TextRenderer.MeasureText("Ag", font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Height;
+            return h;
+        }
+
+        /// <summary>Slim scroll bar. Returns where its handle is (empty when everything fits).</summary>
+        public static Rectangle PaintThumb(Graphics g, Rectangle track, int total, int view, int offset, bool strong)
+        {
+            if (total <= view || view <= 0) return Rectangle.Empty;
+            int h = Math.Min(track.Height, Math.Max(S(28), (int)((long)track.Height * view / total)));
+            var r = new Rectangle(track.Left, track.Top + (int)((long)(track.Height - h) * offset / (total - view)), track.Width, h);
+            var smooth = g.SmoothingMode;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var path = Round(r, track.Width / 2f))
+            using (var b = new SolidBrush(strong ? Theme.Faint : Theme.Track)) g.FillPath(b, path);
+            g.SmoothingMode = smooth;
+            return r;
+        }
+
         public static Label Lbl(string text, Font font, Color color)
         {
             return new Label { Text = text, Font = font, ForeColor = color, AutoSize = true, Margin = P(0, 0, 0, 4), BackColor = Color.Transparent, UseMnemonic = false };
         }
 
         /// <summary>Rounded text input. Returns the container; the TextBox comes out via the out parameter.</summary>
-        public static Control Input(string cue, out TextBox box, Font font = null)
+        public static Control Input(string cue, out TextBox box)
         {
-            var wrap = new RoundPanel { Radius = S(8), Padding = P(10, 8, 10, 6), Margin = P(0, 0, 8, 0), Height = S(36), BackColor = Color.White };
-            var tb = new TextBox { BorderStyle = BorderStyle.None, Font = font ?? Theme.Base, Dock = DockStyle.Fill, BackColor = Color.White, ForeColor = Theme.Text };
-            SetCue(tb, cue);
-            tb.GotFocus += (s, e) => { wrap.Stroke = Theme.Accent; wrap.Invalidate(); };
-            tb.LostFocus += (s, e) => { wrap.Stroke = Theme.Border; wrap.Invalidate(); };
-            wrap.Controls.Add(tb);
+            var wrap = new RoundPanel { Radius = S(8), Margin = P(0, 0, 8, 0), Height = S(34), BackColor = Color.White };
+            var tb = new InputBox { Cue = cue, AccessibleName = cue };
+            PutInto(wrap, tb, S(10));
             box = tb;
             return wrap;
         }
 
-        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-        static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
-
-        public static void SetCue(TextBox t, string text)
+        /// <summary>Text box inside a field: its text is level with the buttons and lists beside it, and the whole field reacts to a click.</summary>
+        public static void PutInto(RoundPanel field, TextBox box, int left)
         {
-            t.HandleCreated += (s, e) => SendMessage(t.Handle, 0x1501 /* EM_SETCUEBANNER */, (IntPtr)1, text);
+            int line = LineHeight(Theme.Base), top = (field.Height - line) / 2;
+            field.Padding = new Padding(left, top, S(10), field.Height - top - line - 2);
+            field.Cursor = Cursors.IBeam;
+            field.MouseDown += (s, e) => box.Focus();
+            box.AutoSize = false;
+            box.BorderStyle = BorderStyle.None;
+            box.Font = Theme.Field;
+            box.BackColor = Color.White;
+            box.ForeColor = Theme.Text;
+            box.Dock = DockStyle.Fill;
+            box.GotFocus += (s, e) => { field.Stroke = Theme.Accent; field.Invalidate(); };
+            box.LostFocus += (s, e) => { field.Stroke = Theme.Border; field.Invalidate(); };
+            field.Controls.Add(box);
         }
 
         public static FlowLayoutPanel Row(params Control[] controls)
@@ -159,41 +239,6 @@ namespace Namp
             }
             return f;
         }
-
-        public static ListView List(params string[] columns)
-        {
-            var lv = new ListView
-            {
-                View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false,
-                BorderStyle = BorderStyle.None, Font = Theme.Base, HeaderStyle = ColumnHeaderStyle.Nonclickable,
-                Dock = DockStyle.Fill, BackColor = Color.White, ForeColor = Theme.Text
-            };
-            // A 1px-wide image list is the standard trick to get comfortable row heights.
-            lv.SmallImageList = new ImageList { ImageSize = new Size(1, S(30)) };
-            foreach (var c in columns)
-            {
-                var parts = c.Split('|');
-                lv.Columns.Add(parts[0], S(parts.Length > 1 ? int.Parse(parts[1]) : 150));
-            }
-            lv.Resize += (s, e) =>
-            {
-                if (lv.Columns.Count == 0) return;
-                int used = 0;
-                for (int i = 0; i < lv.Columns.Count - 1; i++) used += lv.Columns[i].Width;
-                lv.Columns[lv.Columns.Count - 1].Width = Math.Max(S(60), lv.ClientSize.Width - used - S(4));
-            };
-            return lv;
-        }
-
-        public static CheckBox Check(string text)
-        {
-            return new CheckBox { Text = text, AutoSize = true, Font = Theme.Base, ForeColor = Theme.Text, Margin = P(0, 4, 0, 8), BackColor = Color.Transparent, UseMnemonic = false };
-        }
-
-        public static NumericUpDown Num(int min, int max)
-        {
-            return new NumericUpDown { Minimum = min, Maximum = max, Width = S(96), Font = Theme.Base, Margin = P(0, 2, 18, 8), BorderStyle = BorderStyle.FixedSingle };
-        }
     }
 
     /// <summary>White card with rounded corners and a hairline border.</summary>
@@ -217,7 +262,8 @@ namespace Namp
         {
             var g = e.Graphics;
             // BackColor = colour behind the rounded corners (page grey for cards, white for inputs inside cards)
-            using (var b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
+            if (BackColor == Color.Transparent) base.OnPaintBackground(e);
+            else using (var b = new SolidBrush(BackColor)) g.FillRectangle(b, ClientRectangle);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var path = Ui.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), Radius))
             {
@@ -225,6 +271,86 @@ namespace Namp
                 using (var p = new Pen(Stroke)) g.DrawPath(p, path);
             }
         }
+    }
+
+    /// <summary>A page that gets NAMP's own slim scroll bar when the window is too low for it.</summary>
+    class ScrollPage : Control
+    {
+        readonly Control body;
+        int offset, dragFrom = -1, dragOffset;
+        bool hot, arranging;
+        Rectangle thumb;
+
+        public ScrollPage(Control body)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Selectable, false);
+            BackColor = Theme.Page;
+            Dock = DockStyle.Fill;
+            this.body = body;
+            body.Dock = DockStyle.None;
+            body.Layout += (s, e) => Arrange();
+            Controls.Add(body);
+            Follow(body);
+        }
+
+        /// <summary>Tab key: the field that gets the focus is scrolled into view.</summary>
+        void Follow(Control c)
+        {
+            c.GotFocus += (s, e) =>
+            {
+                if (MouseButtons != MouseButtons.None) return; // a click must not move its target away
+                var r = RectangleToClient(c.RectangleToScreen(c.ClientRectangle));
+                if (r.Top < Ui.S(12)) ScrollTo(offset + r.Top - Ui.S(12));
+                else if (r.Bottom > Height - Ui.S(12)) ScrollTo(offset + r.Bottom - Height + Ui.S(12));
+            };
+            foreach (Control k in c.Controls) Follow(k);
+        }
+
+        protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); Arrange(); }
+
+        void Arrange()
+        {
+            if (arranging || Width <= 0 || Height <= 0) return;
+            arranging = true;
+            try
+            {
+                int w = Width, need = body.GetPreferredSize(new Size(w, 0)).Height;
+                if (need > Height) { w -= Ui.S(14); need = body.GetPreferredSize(new Size(w, 0)).Height; }
+                offset = Math.Max(0, Math.Min(offset, need - Height));
+                body.SetBounds(0, -offset, w, Math.Max(need, Height));
+                Invalidate();
+            }
+            finally { arranging = false; }
+        }
+
+        void ScrollTo(int value) { offset = value; Arrange(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(BackColor);
+            thumb = Ui.PaintThumb(e.Graphics, new Rectangle(Width - Ui.S(6), Ui.S(2), Ui.S(5), Math.Max(1, Height - Ui.S(4))), body.Height, Height, offset, hot || dragFrom >= 0);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left || thumb.IsEmpty) return;
+            if (e.Y >= thumb.Top && e.Y <= thumb.Bottom) { dragFrom = e.Y; dragOffset = offset; }
+            else ScrollTo(offset + (e.Y < thumb.Top ? -1 : 1) * (Height - Ui.S(40))); // one page
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (!hot) { hot = true; Invalidate(); }
+            int room = Height - Ui.S(4) - thumb.Height;
+            if (dragFrom >= 0 && room > 0) ScrollTo(dragOffset + (int)((long)(e.Y - dragFrom) * (body.Height - Height) / room));
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); dragFrom = -1; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hot = false; Invalidate(); }
+        protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); ScrollTo(offset - Math.Sign(e.Delta) * Ui.S(60)); }
     }
 
     /// <summary>Rounded button with optional Fluent icon.</summary>
@@ -264,42 +390,36 @@ namespace Namp
         protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
         protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
         protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+
+        public void PerformClick() { if (Enabled && Visible) OnClick(EventArgs.Empty); }
+
+        // Enter works on the key press, Space on its release - and holding a key down does not repeat the action.
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData != Keys.Enter) return base.ProcessCmdKey(ref msg, keyData);
+            if ((msg.LParam.ToInt64() & 0x40000000) == 0) PerformClick();
+            return true;
+        }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space) { down = true; Invalidate(); }
+            base.OnKeyDown(e);
+        }
         protected override void OnKeyUp(KeyEventArgs e)
         {
-            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) OnClick(EventArgs.Empty);
+            if (e.KeyCode == Keys.Space && down) { down = false; Invalidate(); PerformClick(); }
             base.OnKeyUp(e);
         }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { down = false; Invalidate(); base.OnLostFocus(e); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            Color fill, fore, stroke;
-            switch (kind)
-            {
-                case BtnKind.Primary: fill = hover ? Theme.AccentHover : Theme.Accent; fore = Color.White; stroke = fill; break;
-                case BtnKind.Dark: fill = hover ? Theme.DarkHover : Theme.Dark; fore = Color.White; stroke = fill; break;
-                case BtnKind.Success: fill = hover ? ColorTranslator.FromHtml("#C8F5D7") : Theme.GreenSoft; fore = Theme.Green; stroke = fill; break;
-                case BtnKind.Danger: fill = hover ? ColorTranslator.FromHtml("#FDD5D5") : Theme.RedSoft; fore = Theme.Red; stroke = fill; break;
-                default: fill = hover ? Theme.Hover : Color.White; fore = Theme.Text; stroke = Theme.Border; break;
-            }
-            if (down) fill = ControlPaint.Dark(fill, 0.03f);
-            if (!Enabled) { fill = Theme.GraySoft; fore = Theme.Faint; stroke = Theme.GraySoft; }
-            using (var path = Ui.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), Ui.S(8)))
-            {
-                using (var b = new SolidBrush(fill)) g.FillPath(b, path);
-                using (var p = new Pen(stroke)) g.DrawPath(p, path);
-            }
-            int x = Ui.S(13);
-            if (glyph != null)
-            {
-                var gr = new Rectangle(x, 0, Ui.S(18), Height);
-                TextRenderer.DrawText(g, glyph, Theme.Icon, gr, fore, TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPadding);
-                x += Ui.S(22);
-            }
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(x, 0, Width - x - Ui.S(10), Height), fore, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
-            if (Focused && ShowFocusCues)
-                using (var p = new Pen(Theme.Accent)) using (var path = Ui.Round(new RectangleF(1.5f, 1.5f, Width - 3.5f, Height - 3.5f), Ui.S(7))) g.DrawPath(p, path);
+            Ui.PaintButton(e.Graphics, ClientRectangle, Text, Font, glyph, false, kind, hover, down, Enabled, FixedWidth == 0);
+            if (!Focused || !ShowFocusCues) return;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var p = new Pen(kind == BtnKind.Soft ? Theme.Accent : Color.White))
+            using (var path = Ui.Round(new RectangleF(2.5f, 2.5f, Width - 5.5f, Height - 5.5f), Ui.S(6))) e.Graphics.DrawPath(p, path);
         }
     }
 
@@ -453,7 +573,7 @@ namespace Namp
             int ch = TextRenderer.MeasureText(caption, Theme.Small).Height;
             int top = (Height - th - ch) / 2;
             TextRenderer.DrawText(g, Text, Font, new Rectangle(tx, top, Width - tx - Ui.S(8), th), Theme.Text, TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
-            TextRenderer.DrawText(g, caption, Theme.Small, new Rectangle(tx, top + th, Width - tx - Ui.S(8), ch), Theme.Muted, TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(g, caption, Theme.Small, new Rectangle(tx, top + th, Width - tx - Ui.S(8), ch), Theme.Muted, TextFormatFlags.NoPrefix | (caption.Contains("\\") ? TextFormatFlags.PathEllipsis : TextFormatFlags.EndEllipsis));
         }
     }
 }

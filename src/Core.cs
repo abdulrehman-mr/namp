@@ -39,7 +39,7 @@ namespace Namp
         public static string HttpdConf { get { return R("apache", "conf", "httpd.conf"); } }
         public static string NampConfDir { get { return R("apache", "conf", "namp"); } }
         public static string NampPages { get { return R("apache", "namp-pages"); } }
-        /// <summary>Active PHP build: php\8.5 or php\8.3 (chosen in Settings).</summary>
+        /// <summary>Active PHP build: php\8.6, php\8.5 or php\8.3 (chosen in Settings).</summary>
         public static string Php { get { return R("php", Settings.Current.PhpVersion ?? "8.5"); } }
         public static string PhpExe { get { return Path.Combine(Php, "php.exe"); } }
         public static string PhpIni { get { return Path.Combine(Php, "php.ini"); } }
@@ -154,6 +154,14 @@ namespace Namp
     {
         public string Domain { get; set; }
         public string Root { get; set; }
+        /// <summary>Port that serves this site to other devices on the network (when sharing is on).</summary>
+        public int LanPort { get; set; }
+        /// <summary>HTTPS port for other devices on the network (phones need HTTPS for the camera, etc.).</summary>
+        public int LanHttpsPort { get; set; }
+        /// <summary>When set, the site forwards to this address (e.g. http://127.0.0.1:8780) instead of serving a folder.</summary>
+        public string ProxyTarget { get; set; }
+
+        public bool IsProxy() { return !string.IsNullOrEmpty(ProxyTarget); }
     }
 
     public class Settings
@@ -172,6 +180,8 @@ namespace Namp
         public string PmaSecret { get; set; }
         public string AdminPassword { get; set; }
         public List<DomainEntry> Domains { get; set; }
+        /// <summary>Folder served at http(s)://localhost. Empty = NAMP's own www folder.</summary>
+        public string LocalhostRoot { get; set; }
 
         public Settings()
         {
@@ -210,16 +220,34 @@ namespace Namp
             return n;
         }
 
-        void Normalize()
+        internal void Normalize()
         {
             if (Domains == null) Domains = new List<DomainEntry>();
             Domains.RemoveAll(d => d == null || string.IsNullOrEmpty(d.Domain) || string.IsNullOrEmpty(d.Root));
+            // Every site keeps a stable network port (8001, 8002, ...) for phones and other PCs.
+            var used = new HashSet<int>(Domains.Where(d => d.LanPort > 0).Select(d => d.LanPort));
+            foreach (var d in Domains)
+            {
+                if (d.LanPort > 0 && d.LanPort != ApachePort && d.LanPort != HttpsPort && d.LanPort != MySqlPort) continue;
+                int p = 8001;
+                while (used.Contains(p) || p == ApachePort || p == HttpsPort || p == MySqlPort) p++;
+                d.LanPort = p;
+                used.Add(p);
+            }
+            foreach (var d in Domains)
+            {
+                if (d.LanHttpsPort > 0 && d.LanHttpsPort != ApachePort && d.LanHttpsPort != HttpsPort && d.LanHttpsPort != MySqlPort) { used.Add(d.LanHttpsPort); continue; }
+                int p = 8441;
+                while (used.Contains(p) || p == ApachePort || p == HttpsPort || p == MySqlPort) p++;
+                d.LanHttpsPort = p;
+                used.Add(p);
+            }
             if (string.IsNullOrEmpty(PmaSecret) || PmaSecret.Length != 32) PmaSecret = Util.RandomString(32);
             if (string.IsNullOrEmpty(AdminPassword) || AdminPassword.Length < 16) AdminPassword = Util.RandomString(24);
             if (ApachePort < 1 || ApachePort > 65535) ApachePort = 80;
             if (MySqlPort < 1 || MySqlPort > 65535) MySqlPort = 3306;
             if (HttpsPort < 1 || HttpsPort > 65535) HttpsPort = 443;
-            if (PhpVersion != "8.5" && PhpVersion != "8.3") PhpVersion = "8.5";
+            if (!Versions.PhpBranches.Contains(PhpVersion)) PhpVersion = "8.5";
             if (BackupIntervalMinutes < 0) BackupIntervalMinutes = 60;
             if (BackupKeep < 1) BackupKeep = 10;
         }
@@ -233,6 +261,12 @@ namespace Namp
         public string BaseUrl
         {
             get { return "http://localhost" + (ApachePort == 80 ? "" : ":" + ApachePort); }
+        }
+
+        /// <summary>The folder localhost really serves.</summary>
+        public string LocalhostDir()
+        {
+            return string.IsNullOrEmpty(LocalhostRoot) ? Paths.Www : LocalhostRoot;
         }
 
         public string UrlFor(string domain)
@@ -331,11 +365,11 @@ namespace Namp
                     if (fs.Length > max) fs.Seek(fs.Length - max, SeekOrigin.Begin);
                     using (var sr = new StreamReader(fs, Utf8))
                     {
-                        string text = sr.ReadToEnd();
-                        var lines = text.Replace("\r\n", "\n").Split('\n');
-                        int start = Math.Max(0, lines.Length - maxLines);
-                        for (int i = start; i < lines.Length; i++)
-                            if (i < lines.Length - 1 || lines[i].Length > 0) result.Add(lines[i]);
+                        string text = sr.ReadToEnd().Replace("\r\n", "\n");
+                        if (text.EndsWith("\n")) text = text.Substring(0, text.Length - 1);
+                        if (text.Length == 0) return result;
+                        var lines = text.Split('\n');
+                        result.AddRange(lines.Skip(Math.Max(0, lines.Length - maxLines)));
                     }
                 }
             }
@@ -344,7 +378,7 @@ namespace Namp
         }
 
         public static RunResult Run(string exe, string args, int timeoutMs, string workDir = null,
-            IDictionary<string, string> env = null, Stream stdin = null, Stream stdout = null)
+            IDictionary<string, string> env = null, Stream stdin = null, Stream stdout = null, Func<bool> cancel = null)
         {
             var res = new RunResult();
             var psi = new ProcessStartInfo(exe, args ?? "");
@@ -396,7 +430,14 @@ namespace Namp
                     inThread.IsBackground = true;
                     inThread.Start();
                 }
-                if (!p.WaitForExit(timeoutMs))
+                bool done;
+                if (cancel == null) done = p.WaitForExit(timeoutMs);
+                else
+                {
+                    var sw = Stopwatch.StartNew();
+                    do done = p.WaitForExit(200); while (!done && !cancel() && sw.ElapsedMilliseconds < timeoutMs);
+                }
+                if (!done)
                 {
                     res.TimedOut = true;
                     try { p.Kill(); } catch { }
@@ -455,6 +496,31 @@ namespace Namp
         }
 
         static bool? ipv6;
+        /// <summary>This PC's address on the local network (the adapter with a default gateway), or null.</summary>
+        public static string LanAddress()
+        {
+            try
+            {
+                foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                    var props = ni.GetIPProperties();
+                    if (!props.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))) continue;
+                    foreach (var ua in props.UnicastAddresses)
+                    {
+                        var a = ua.Address;
+                        if (a.AddressFamily != AddressFamily.InterNetwork) continue;
+                        string s = a.ToString();
+                        if (s.StartsWith("127.") || s.StartsWith("169.254.")) continue;
+                        return s;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
         public static bool Ipv6LoopbackAvailable()
         {
             if (ipv6.HasValue) return ipv6.Value;

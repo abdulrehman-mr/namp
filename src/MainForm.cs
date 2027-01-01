@@ -3,13 +3,14 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using Timer = System.Windows.Forms.Timer;
 
 namespace Namp
 {
-    class MainForm : Form
+    class MainForm : LayerForm
     {
         // ---- shell ----
         readonly Dictionary<string, Control> pages = new Dictionary<string, Control>();
@@ -23,37 +24,44 @@ namespace Namp
         // ---- overview ----
         class ServiceCard { public Pill Status; public Label Sub, Detail; public FlatButton Toggle, Open, Logs; }
         readonly ServiceCard web = new ServiceCard(), db = new ServiceCard();
-        RichTextBox activity;
+        LogView activity;
 
         // ---- sites ----
         TextBox siteName, siteFolder;
-        ListView siteList;
+        Hint siteHint;
+        Table siteList;
 
         // ---- databases ----
         TextBox dbName;
-        ListView dbList;
-        Label dbCount, dbFoot;
+        Hint dbHint;
+        Table dbList;
+        Label dbFoot;
+        bool dbListUp;
+        int dbLoad, dbCount = -1;
 
         // ---- logs ----
-        class LogSource { public string Name; public string Path; public override string ToString() { return Name; } }
-        ComboBox logSource;
+        Select logSource;
         TextBox logSearch;
         Label logPath, logCount;
-        RichTextBox logBox;
+        LogView logBox;
         long lastLogSize = -1;
-        string lastLogPath;
+        string lastLogPath, wantedLog;
         List<string> logLines = new List<string>();
 
         // ---- settings ----
-        NumericUpDown httpPort, httpsPort, dbPort, backupEvery, backupKeep;
-        CheckBox chkHttps, chkAutoStart, chkAutoRestart, chkLan, chkSnapshot;
-        ComboBox phpVersion;
-        Label aboutLabel;
+        NumberField httpPort, httpsPort, dbPort, backupKeep;
+        Toggle https, autoStart, autoRestart, lan, snapshot;
+        Select phpVersion, backupEvery;
+        FlatButton save;
+        Hint saveHint;
+        Label aboutLabel, backupInfo;
+        bool filling;
 
         Timer timer;
         volatile bool refreshing;
         bool closing, reallyClose, prepared, apacheUp, dbUp;
         volatile bool httpsTrusted;
+        volatile string lanIp;
 
         public MainForm()
         {
@@ -66,8 +74,8 @@ namespace Namp
             ForeColor = Theme.Text;
             Font = Theme.Base;
             ClientSize = new Size(Ui.S(1220), Ui.S(800));
-            MinimumSize = new Size(Ui.S(1060), Ui.S(700));
             StartPosition = FormStartPosition.CenterScreen;
+            FitToScreen(Screen.FromPoint(Cursor.Position).WorkingArea);
 
             BuildShell();
             pages["overview"] = BuildOverview();
@@ -84,12 +92,19 @@ namespace Namp
             Stack.BusyChanged += () => SafeInvoke(UpdateBusy);
         }
 
+        /// <summary>Small or enlarged laptop screens: the window never opens larger than the visible desktop.</summary>
+        internal void FitToScreen(Rectangle area)
+        {
+            MinimumSize = new Size(Math.Min(Ui.S(1060), area.Width), Math.Min(Ui.S(700), area.Height));
+            Size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
+        }
+
         // ==================================================================
         // Shell
         // ==================================================================
         void BuildShell()
         {
-            content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Page, Padding = Ui.P(12, 22, 26, 20) };
+            content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Page, Padding = Ui.P(12, 0, 26, 0) };
 
             var sidebar = new Panel { Dock = DockStyle.Left, Width = Ui.S(240), BackColor = Theme.Page, Padding = Ui.P(18, 20, 12, 18) };
             var side = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, BackColor = Theme.Page };
@@ -150,29 +165,18 @@ namespace Namp
             Controls.Add(sidebar);
         }
 
-        internal int ConsoleChars { get { return activity.TextLength; } }
-        internal string ConsoleText { get { return activity.Text; } }
-
-        /// <summary>Marketing screenshots: show what a real install looks like (default ports, C:\NAMP, trusted HTTPS).</summary>
-        internal static bool Demo;
-
-        internal void DemoActivity(string[][] lines)
-        {
-            activity.Clear();
-            foreach (var l in lines)
-                AppendActivity(new LogEntry { Time = DateTime.Today.Add(TimeSpan.Parse(l[0])), Message = l[2],
-                    Level = l[1] == "ok" ? LogLevel.Ok : l[1] == "warn" ? LogLevel.Warn : LogLevel.Info });
-        }
+        protected override Rectangle MessageArea { get { return content.Bounds; } }
 
         internal void ShowPage(string key)
         {
             currentPage = key;
+            HideToast();
             foreach (var kv in pages) kv.Value.Visible = kv.Key == key;
             foreach (var kv in navs) kv.Value.Active = kv.Key == key;
             if (key == "sites") RefreshSites();
             if (key == "databases") RefreshDatabases();
-            if (key == "logs") { PopulateLogSources(null); LoadLog(true); }
-            if (key == "settings") LoadSettingsIntoForm();
+            if (key == "logs") { PopulateLogSources(); LoadLog(true); }
+            if (key == "settings" && !save.Enabled) LoadSettingsIntoForm(); // unsaved changes stay in the form
         }
 
         // ==================================================================
@@ -185,10 +189,10 @@ namespace Namp
             var services = Ui.Columns(14, webCard, dbCard);
 
             var tiles = Ui.Columns(14,
-                MakeTile(Glyph.Open, "Open localhost", "Your default website", () => OpenAdmin("web")),
-                MakeTile(Glyph.Database, "phpMyAdmin", "Manage your databases", () => OpenAdmin("db")),
-                MakeTile(Glyph.Add, "Add a site", "Create a .local domain", () => { ShowPage("sites"); siteName.Focus(); }),
-                MakeTile(Glyph.Folder, "www folder", Demo ? @"C:\NAMP\www" : Paths.Www ?? "", () => Util.OpenPath(Paths.Www)));
+                MakeTile(Glyph.Open, "Open localhost", "Default website", () => OpenAdmin("web")),
+                MakeTile(Glyph.Database, "phpMyAdmin", "Your databases", () => OpenAdmin("db")),
+                MakeTile(Glyph.Add, "Add a site", "New .local name", () => { ShowPage("sites"); siteName.Focus(); }),
+                MakeTile(Glyph.Folder, "www folder", Paths.Www ?? "", () => Util.OpenPath(Paths.Www)));
 
             var card = new RoundPanel { Tag = "fill", Margin = new Padding(0), Padding = Ui.P(20, 16, 8, 12) };
             var inner = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Color.White };
@@ -197,11 +201,11 @@ namespace Namp
             var head = Ui.Lbl("Activity", Theme.H2, Theme.Text);
             head.Margin = Ui.P(0, 0, 0, 8);
             inner.Controls.Add(head, 0, 0);
-            activity = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Color.White, Font = Theme.Mono, DetectUrls = false, HideSelection = false };
+            activity = new LogView(11);
             inner.Controls.Add(activity, 0, 1);
             card.Controls.Add(inner);
 
-            return Ui.Stack(new Padding(0), Ui.PageTitle("Overview", "Apache, PHP and MariaDB on this PC - protected against power cuts"), services, tiles, card);
+            return Ui.Stack(Ui.P(0, 22, 0, 20), Ui.PageTitle("Overview", "Apache, PHP and MariaDB on this PC - protected against power cuts"), services, tiles, card);
         }
 
         Control MakeTile(string glyph, string title, string caption, Action click)
@@ -264,16 +268,20 @@ namespace Namp
 
         void OpenAdmin(string what)
         {
-            var s = Settings.Current;
-            string baseUrl = Configs.HttpsActive ? "https://localhost" + (s.HttpsPort == 443 ? "" : ":" + s.HttpsPort) : s.BaseUrl;
-            string url = baseUrl + (what == "db" ? "/phpmyadmin/" : "/");
-            if (Stack.Apache.IsRunning && (what != "db" || Stack.Db.IsRunning)) { Util.OpenUrl(url); return; }
+            string page = what == "db" ? "/phpmyadmin/" : "/";
+            if (Stack.Apache.IsRunning && (what != "db" || Stack.Db.IsRunning)) { Util.OpenUrl(AdminBase() + page); return; }
             Stack.RunOp("open " + what, () =>
             {
                 if (what == "db" && !Stack.Db.IsRunning && !Stack.StartDb()) return;
                 if (!Stack.Apache.IsRunning && !Stack.StartApache()) return;
-                Util.OpenUrl((Configs.HttpsActive ? "https://localhost" + (s.HttpsPort == 443 ? "" : ":" + s.HttpsPort) : s.BaseUrl) + (what == "db" ? "/phpmyadmin/" : "/"));
+                Util.OpenUrl(AdminBase() + page);
             });
+        }
+
+        static string AdminBase()
+        {
+            var s = Settings.Current;
+            return Configs.HttpsActive ? "https://localhost" + (s.HttpsPort == 443 ? "" : ":" + s.HttpsPort) : s.BaseUrl;
         }
 
         // ==================================================================
@@ -288,17 +296,20 @@ namespace Namp
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             var h = Ui.Lbl("Add a site", Theme.H2, Theme.Text);
-            var d = Ui.Lbl("Type a name like myshop - it becomes https://myshop.local. Leave the folder empty to create one in www.", Theme.Base, Theme.Muted);
-            d.Margin = Ui.P(0, 0, 0, 14);
+            siteHint = new Hint("Pick a project folder, or type an address like http://127.0.0.1:8780 to forward to a dev server.");
             grid.Controls.Add(h, 0, 0); grid.SetColumnSpan(h, 4);
-            grid.Controls.Add(d, 0, 1); grid.SetColumnSpan(d, 4);
+            grid.Controls.Add(siteHint, 0, 1); grid.SetColumnSpan(siteHint, 4);
             var nameBox = Ui.Input("myshop.local", out siteName);
-            siteName.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; AddSite(); } };
-            var folderBox = Ui.Input(@"Project folder (optional), e.g. D:\Projects\myshop", out siteFolder);
+            var folderBox = Ui.Input("Folder (empty = new one in www), or http://127.0.0.1:port", out siteFolder);
+            foreach (var box in new[] { siteName, siteFolder })
+            {
+                box.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; AddSite(); } };
+                siteHint.Watch(box);
+            }
             nameBox.Dock = DockStyle.Fill;
             folderBox.Dock = DockStyle.Fill;
             var browse = new FlatButton("Browse", BtnKind.Soft, Glyph.Folder);
-            browse.Click += (s, e) => { var f = PickFolder(siteFolder.Text); if (f != null) siteFolder.Text = f; };
+            browse.Click += (s, e) => { var f = PickFolder("Choose the project folder", siteFolder.Text); if (f != null) siteFolder.Text = f; };
             var add = new FlatButton("Add site", BtnKind.Primary, Glyph.Add);
             add.Margin = new Padding(0);
             add.Click += (s, e) => AddSite();
@@ -308,34 +319,91 @@ namespace Namp
             grid.Controls.Add(add, 3, 2);
             card.Controls.Add(grid);
 
-            var listCard = new RoundPanel { Tag = "fill", Padding = Ui.P(8, 8, 8, 8), Margin = Ui.P(0, 0, 0, 12) };
-            siteList = Ui.List("Site|230", "Address|280", "Project folder|300");
-            siteList.DoubleClick += (s, e) => { var x = SelectedSite(true); if (x != null) OpenSite(x); };
+            var listCard = new RoundPanel { Tag = "fill", Padding = Ui.P(8, 8, 8, 8), Margin = new Padding(0) };
+            siteList = new Table(new[] { "Site|3.2", "Address|2.3", "On your network|2" }, new[] { "Open|68|tint", "Manage v|102" }, 60);
+            siteList.LinkClicked = (row, col) =>
+            {
+                string link = row.Cells[col].Link;
+                if (link == "settings") ShowPage("settings"); else OpenSite((DomainEntry)row.Tag, link);
+            };
+            siteList.ButtonClicked = (row, button, at) =>
+            {
+                if (button == 0) OpenSite((DomainEntry)row.Tag);
+                else OpenMenu(InWindow(siteList, at), SiteMenu((DomainEntry)row.Tag));
+            };
+            siteList.RightClicked = (row, at) => OpenMenu(InWindow(siteList, new Rectangle(at, Size.Empty)), SiteMenu((DomainEntry)row.Tag));
+            siteList.Opened = row => OpenSite((DomainEntry)row.Tag);
             listCard.Controls.Add(siteList);
 
-            var open = new FlatButton("Open", BtnKind.Dark, Glyph.Open);
-            open.Click += (s, e) => { var x = SelectedSite(); if (x != null) OpenSite(x); };
-            var folder = new FlatButton("Folder", BtnKind.Soft, Glyph.Folder);
-            folder.Click += (s, e) => { var x = SelectedSite(); if (x != null) Util.OpenPath(x.Root); };
-            var logs = new FlatButton("Logs", BtnKind.Soft, Glyph.Logs);
-            logs.Click += (s, e) => { var x = SelectedSite(); if (x != null) OpenLogFor(SiteLog(x.Domain, "error")); };
-            var remove = new FlatButton("Remove", BtnKind.Danger, Glyph.Delete);
-            remove.Click += (s, e) => RemoveSite();
-            return Ui.Stack(new Padding(0), Ui.PageTitle("Sites", "Local domains for your projects - each one gets HTTP, HTTPS and its own logs"),
-                card, listCard, Ui.Row(open, folder, logs, remove));
+            return Ui.Stack(Ui.P(0, 22, 0, 20), Ui.PageTitle("Sites", "Local domains for your projects - each one gets HTTP, HTTPS and its own logs"), card, listCard);
+        }
+
+        Rectangle InWindow(Control c, Rectangle r) { return RectangleToClient(c.RectangleToScreen(r)); }
+
+        static bool IsLocalhost(DomainEntry d) { return d.Domain == "localhost"; }
+
+        /// <summary>Everything that can be done with one site ("Manage" button or right-click).</summary>
+        List<MenuRow> SiteMenu(DomainEntry d)
+        {
+            string net = NetworkUrl(d);
+            var rows = new List<MenuRow> { MenuRow.Item(Glyph.Folder, d.IsProxy() ? "Serve a folder instead…" : "Change folder…", () => ChangeSiteFolder(d)) };
+            if (IsLocalhost(d) && !string.IsNullOrEmpty(Settings.Current.LocalhostRoot))
+                rows.Add(MenuRow.Item(Glyph.Undo, "Use the default www folder", () => SetSiteFolder(d.Domain, null)));
+            if (!d.IsProxy()) rows.Add(MenuRow.Item(Glyph.Explorer, "Open folder", () => Util.OpenPath(d.Root)));
+            rows.Add(MenuRow.Divider());
+            rows.Add(MenuRow.Item(Glyph.Copy, "Copy address", () => CopyAddress(Settings.Current.UrlFor(d.Domain))));
+            if (net != null) rows.Add(MenuRow.Item(Glyph.Phone, "Copy address for phones", () => CopyAddress(net)));
+            else if (!Settings.Current.LanAccess) rows.Add(MenuRow.Item(Glyph.Phone, "Open on phones…", () => ShowPage("settings")));
+            rows.Add(MenuRow.Item(Glyph.Logs, "View logs", () => OpenLogFor(IsLocalhost(d) ? Paths.ApacheErrorLog : SiteLog(d.Domain, "error"))));
+            if (!IsLocalhost(d))
+            {
+                rows.Add(MenuRow.Divider());
+                var remove = MenuRow.Item(Glyph.Delete, "Remove site…", () => RemoveSite(d));
+                remove.Danger = true;
+                rows.Add(remove);
+            }
+            return rows;
+        }
+
+        void CopyAddress(string url)
+        {
+            try { Clipboard.SetDataObject(url, true, 5, 100); Say("Copied " + url); }
+            catch { Tell(Tone.Warning, "Could not copy", "Another program is using the clipboard. The address is:\n" + url); }
+        }
+
+        void ChangeSiteFolder(DomainEntry d)
+        {
+            var folder = PickFolder("Choose the folder for " + d.Domain, d.Root);
+            if (folder != null && !string.Equals(folder, d.Root, StringComparison.OrdinalIgnoreCase)) SetSiteFolder(d.Domain, folder);
+        }
+
+        void SetSiteFolder(string domain, string folder)
+        {
+            Stack.RunOp("change folder", () =>
+            {
+                string err = Stack.ChangeDomainRoot(domain, folder);
+                SafeInvoke(() =>
+                {
+                    RefreshSites();
+                    if (err != null) Tell(Tone.Warning, "Folder not changed", err);
+                    else Say("New folder for " + domain + " is active");
+                });
+            });
+        }
+
+        /// <summary>The address other devices on the same network use for this site, or null when sharing is off.</summary>
+        string NetworkUrl(DomainEntry d)
+        {
+            var s = Settings.Current;
+            string ip = lanIp ?? Util.LanAddress();
+            if (!s.LanAccess || ip == null) return null;
+            if (IsLocalhost(d)) return "http://" + ip + (s.ApachePort == 80 ? "" : ":" + s.ApachePort) + "/";
+            if (d.LanPort <= 0) return null;
+            if (Configs.LanPorts.Count > 0 && !Configs.LanPorts.Contains(d.Domain)) return null; // port was busy
+            return "http://" + ip + ":" + d.LanPort + "/";
         }
 
         static string SiteLog(string domain, string kind) { return Path.Combine(Paths.SiteLogs, domain + "-" + kind + ".log"); }
-
-        DomainEntry SelectedSite(bool quiet = false)
-        {
-            if (siteList.SelectedItems.Count == 0 || !(siteList.SelectedItems[0].Tag is DomainEntry))
-            {
-                if (!quiet) MessageBox.Show(this, "Select a site in the list first.", "NAMP", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return null;
-            }
-            return (DomainEntry)siteList.SelectedItems[0].Tag;
-        }
 
         void AddSite()
         {
@@ -345,61 +413,62 @@ namespace Namp
                 string err = Stack.AddDomain(domain, root);
                 SafeInvoke(() =>
                 {
-                    if (err != null) { MessageBox.Show(this, err, "Add site", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                    if (err != null) { siteHint.Fail(err.Contains("folder") || err.Contains("address") ? siteFolder : siteName, err); return; }
                     siteName.Text = "";
                     siteFolder.Text = "";
                     RefreshSites();
+                    Say("Site added");
                 });
                 if (err == null && !Stack.Apache.IsRunning) Stack.StartApache();
             });
         }
 
-        void OpenSite(DomainEntry d)
+        /// <summary>Opens the site (starting Apache first if needed); url = null means its normal address.</summary>
+        void OpenSite(DomainEntry d, string url = null)
         {
-            if (Stack.Apache.IsRunning) { Util.OpenUrl(Settings.Current.UrlFor(d.Domain)); return; }
-            Stack.RunOp("open site", () => { if (Stack.StartApache()) Util.OpenUrl(Settings.Current.UrlFor(d.Domain)); });
+            if (url == null) url = Settings.Current.UrlFor(d.Domain);
+            if (Stack.Apache.IsRunning) { Util.OpenUrl(url); return; }
+            Stack.RunOp("open site", () => { if (Stack.StartApache()) Util.OpenUrl(url); });
         }
 
-        void RemoveSite()
+        void RemoveSite(DomainEntry d)
         {
-            var d = SelectedSite();
-            if (d == null) return;
-            if (MessageBox.Show(this, "Remove " + d.Domain + "?\n\nYour project folder and its files are not deleted.", "Remove site",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             string domain = d.Domain;
-            Stack.RunOp("remove site", () => { Stack.RemoveDomain(domain); SafeInvoke(RefreshSites); });
+            Ask(Tone.Danger, "Remove " + domain + "?", "The address stops working. " + (d.IsProxy() ? "The program it forwards to is not touched." : "Your project folder and its files stay where they are."), "Remove site",
+                () => Stack.RunOp("remove site", () => { Stack.RemoveDomain(domain); SafeInvoke(() => { RefreshSites(); Say(domain + " removed"); }); }));
         }
 
         void RefreshSites()
         {
             if (siteList == null) return;
-            siteList.BeginUpdate();
-            siteList.Items.Clear();
-            foreach (var d in Settings.Current.Domains)
+            var s = Settings.Current;
+            siteList.Rows.Clear();
+            // localhost first: always there, its folder can be changed like any other site's
+            foreach (var d in new[] { new DomainEntry { Domain = "localhost", Root = s.LocalhostDir() } }.Concat(s.Domains))
             {
-                var item = new ListViewItem(d.Domain) { Tag = d, Font = Theme.Semi };
-                item.UseItemStyleForSubItems = false;
-                var url = item.SubItems.Add(Settings.Current.UrlFor(d.Domain));
-                url.ForeColor = Theme.Accent;
-                string shownRoot = Demo ? @"D:\Projects\" + d.Domain.Split('.')[0] : d.Root;
-                var root = item.SubItems.Add(Directory.Exists(d.Root) ? shownRoot : d.Root + "   (folder missing)");
-                root.ForeColor = Directory.Exists(d.Root) ? Theme.Muted : Theme.Red;
-                siteList.Items.Add(item);
+                string url = s.UrlFor(d.Domain), net = NetworkUrl(d);
+                bool proxy = d.IsProxy(), found = proxy || Directory.Exists(d.Root);
+                siteList.Rows.Add(new TableRow
+                {
+                    Tag = d,
+                    Glyph = IsLocalhost(d) ? Glyph.Home : proxy ? Glyph.Forward : Glyph.Globe,
+                    Soft = proxy ? Theme.BlueSoft : Theme.AccentSoft,
+                    Strong = proxy ? Theme.Blue : Theme.Accent,
+                    Cells = new[]
+                    {
+                        new TableCell { Text = d.Domain, Strong = true, Sub = proxy ? "Forwards to " + d.ProxyTarget : found ? d.Root : "Folder missing: " + d.Root, SubIsPath = !proxy && found, SubColor = found ? Theme.Muted : Theme.Red },
+                        new TableCell { Text = url.TrimEnd('/'), Link = url, Color = Theme.Accent },
+                        net != null ? new TableCell { Text = net.TrimEnd('/'), Link = net, Color = Theme.Blue }
+                            : new TableCell { Text = s.LanAccess ? "Not available" : "Not shared", Link = s.LanAccess ? null : "settings", Color = Theme.Faint }
+                    }
+                });
             }
-            if (siteList.Items.Count == 0)
-                siteList.Items.Add(new ListViewItem("No sites yet - add one above.") { ForeColor = Theme.Muted });
-            siteList.EndUpdate();
+            siteList.Reload();
         }
 
-        string PickFolder(string start)
+        string PickFolder(string title, string start)
         {
-            using (var dlg = new FolderBrowserDialog())
-            {
-                dlg.Description = "Choose the project folder";
-                dlg.ShowNewFolderButton = true;
-                dlg.SelectedPath = !string.IsNullOrEmpty(start) && Directory.Exists(start) ? start : Paths.Www;
-                return dlg.ShowDialog(this) == DialogResult.OK ? dlg.SelectedPath : null;
-            }
+            return FolderPicker.Choose(this, title, !string.IsNullOrEmpty(start) && Directory.Exists(start) ? start : Paths.Www);
         }
 
         // ==================================================================
@@ -410,12 +479,12 @@ namespace Namp
             var card = new RoundPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
             var inner = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Dock = DockStyle.Top, BackColor = Color.White };
             inner.Controls.Add(Ui.Lbl("New database", Theme.H2, Theme.Text));
-            var hint = Ui.Lbl("Connect from PHP with host 127.0.0.1, user root and an empty password.", Theme.Base, Theme.Muted);
-            hint.Margin = Ui.P(0, 0, 0, 14);
-            inner.Controls.Add(hint);
+            dbHint = new Hint("Connect from PHP with host 127.0.0.1, user root and an empty password.");
+            inner.Controls.Add(dbHint);
             var nameBox = Ui.Input("my_database", out dbName);
             nameBox.Width = Ui.S(320);
             dbName.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; CreateDatabase(); } };
+            dbHint.Watch(dbName);
             var create = new FlatButton("Create", BtnKind.Primary, Glyph.Add);
             create.Click += (s, e) => CreateDatabase();
             var pma = new FlatButton("Open phpMyAdmin", BtnKind.Soft, Glyph.Open);
@@ -424,33 +493,18 @@ namespace Namp
             card.Controls.Add(inner);
 
             var listCard = new RoundPanel { Tag = "fill", Padding = Ui.P(8, 8, 8, 8), Margin = Ui.P(0, 0, 0, 12) };
-            dbList = Ui.List("Database|300", "Size|130", "Tables|100", "Last backup|200");
-            dbList.DoubleClick += (s, e) => OpenDbInPma();
+            dbList = new Table(new[] { "Database|3", "Size|1.1", "Last backup|1.5" }, new[] { "phpMyAdmin|106|tint", "Back up|78", "Restore|78" }, 56);
+            dbList.ButtonClicked = (row, button, at) =>
+            {
+                string name = (string)row.Tag;
+                if (button == 0) OpenDbInPma(name); else if (button == 1) BackUp(name); else Restore(name);
+            };
+            dbList.Opened = row => OpenDbInPma((string)row.Tag);
+            dbList.SetEmpty(Glyph.Clock, "One moment…", "NAMP is getting ready.");
             listCard.Controls.Add(dbList);
 
-            var open = new FlatButton("phpMyAdmin", BtnKind.Dark, Glyph.Open);
-            open.Click += (s, e) => OpenDbInPma();
-            var backup = new FlatButton("Back up now", BtnKind.Soft, Glyph.Backup);
-            backup.Click += (s, e) => BackupSelected();
-            var restore = new FlatButton("Restore...", BtnKind.Soft, Glyph.Restore);
-            restore.Click += (s, e) => RestoreSelected();
-            dbCount = Ui.Lbl("", Theme.Base, Theme.Muted);
-            dbCount.Margin = Ui.P(8, 8, 0, 0);
-            var actions = Ui.Row(open, backup, restore, dbCount);
-            actions.Margin = Ui.P(0, 0, 0, 10);
             dbFoot = Ui.Lbl("", Theme.Small, Theme.Muted);
-            return Ui.Stack(new Padding(0), Ui.PageTitle("Databases", "MariaDB " + Versions.MariaDb + " - every change is written safely to disk"),
-                card, listCard, actions, dbFoot);
-        }
-
-        string SelectedDb(bool quiet = false)
-        {
-            if (dbList.SelectedItems.Count == 0 || !(dbList.SelectedItems[0].Tag is string))
-            {
-                if (!quiet) MessageBox.Show(this, "Select a database in the list first.", "NAMP", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return null;
-            }
-            return (string)dbList.SelectedItems[0].Tag;
+            return Ui.Stack(Ui.P(0, 22, 0, 20), Ui.PageTitle("Databases", "MariaDB " + Versions.MariaDb + " - every change is written safely to disk"), card, listCard, dbFoot);
         }
 
         void CreateDatabase()
@@ -458,125 +512,132 @@ namespace Namp
             string name = dbName.Text.Trim();
             if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^[A-Za-z0-9_$-]{1,64}$"))
             {
-                MessageBox.Show(this, "Use letters, digits, underscore, $ or hyphen (max 64 characters).", "New database", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                dbHint.Fail(dbName, name.Length == 0 ? "Type a name for the new database first." : "Use letters, digits, underscore, $ or hyphen (up to 64 characters).");
                 return;
             }
             Stack.RunOp("create database", () =>
             {
-                if (!Stack.Db.IsRunning && !Stack.StartDb()) return;
-                string err;
-                if (Stack.Db.Exec("CREATE DATABASE `" + name + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci", out err))
+                string err = "The database could not be started. The Logs page shows why.";
+                bool ok = (Stack.Db.IsRunning || Stack.StartDb()) && Stack.Db.Exec("CREATE DATABASE `" + name + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci", out err);
+                if (ok) Log.Ok("mariadb", "Created database " + name);
+                SafeInvoke(() =>
                 {
-                    Log.Ok("mariadb", "Created database " + name);
-                    SafeInvoke(() => { dbName.Text = ""; RefreshDatabases(); });
-                }
-                else SafeInvoke(() => MessageBox.Show(this, err, "New database", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                    if (!ok) { dbHint.Fail(dbName, err.Contains("database exists") ? "There is already a database called " + name + "." : err); return; }
+                    dbName.Text = "";
+                    RefreshDatabases();
+                    Say("Database " + name + " created");
+                });
             });
         }
 
-        void OpenDbInPma()
+        void OpenDbInPma(string name)
         {
-            string name = SelectedDb();
-            if (name == null) return;
-            var s = Settings.Current;
-            string baseUrl = Configs.HttpsActive ? "https://localhost" + (s.HttpsPort == 443 ? "" : ":" + s.HttpsPort) : s.BaseUrl;
-            string url = baseUrl + "/phpmyadmin/index.php?route=/database/structure&db=" + Uri.EscapeDataString(name);
+            string url = AdminBase() + "/phpmyadmin/index.php?route=/database/structure&db=" + Uri.EscapeDataString(name);
             if (Stack.Apache.IsRunning) Util.OpenUrl(url);
             else Stack.RunOp("open phpMyAdmin", () => { if (Stack.StartApache()) Util.OpenUrl(url); });
         }
 
-        void BackupSelected()
+        void BackUp(string name)
         {
-            string name = SelectedDb();
-            if (name == null) return;
             Stack.RunOp("backup", () =>
             {
-                var f = Backups.BackupDatabase(Stack.Db, name, true);
-                if (f != null) Log.Ok("backup", name + " saved to " + f);
-                SafeInvoke(RefreshDatabases);
+                var file = Backups.BackupDatabase(Stack.Db, name, true);
+                if (file != null) Log.Ok("backup", name + " saved to " + file);
+                SafeInvoke(() =>
+                {
+                    RefreshDatabases();
+                    if (file != null) Say(name + " is backed up");
+                    else Tell(Tone.Warning, "No backup was made", "NAMP could not back up " + name + ". The activity list on the Overview page says why.");
+                });
             });
         }
 
-        void RestoreSelected()
+        void Restore(string name)
         {
-            string name = SelectedDb();
-            if (name == null) return;
             var files = Backups.ListBackups(name);
-            if (files.Count == 0) { MessageBox.Show(this, "There are no backups of " + name + " yet.", "Restore", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
-            using (var dlg = new Form())
+            if (files.Count == 0)
             {
-                dlg.Text = "Restore " + name;
-                dlg.AutoScaleMode = AutoScaleMode.None;
-                dlg.Font = Theme.Base;
-                dlg.BackColor = Theme.Page;
-                dlg.ClientSize = new Size(Ui.S(560), Ui.S(380));
-                dlg.StartPosition = FormStartPosition.CenterParent;
-                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
-                dlg.MinimizeBox = dlg.MaximizeBox = false;
-                var info = new Label { Text = "Choose the version to restore. The current state of " + name + " is backed up first, so this can be undone.", Dock = DockStyle.Top, Height = Ui.S(52), Padding = Ui.P(14, 12, 14, 0), ForeColor = Theme.Muted };
-                var list = new ListBox { Dock = DockStyle.Fill, Font = Theme.Mono, BorderStyle = BorderStyle.FixedSingle, IntegralHeight = false };
-                foreach (var f in files) list.Items.Add(f.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss") + "    " + Util.FormatBytes(f.Length).PadLeft(10) + "    " + f.Name);
-                list.SelectedIndex = 0;
-                var ok = new Button { Text = "Restore", DialogResult = DialogResult.OK, AutoSize = true };
-                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
-                var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = Ui.S(50), Padding = Ui.P(10) };
-                bar.Controls.Add(cancel);
-                bar.Controls.Add(ok);
-                var pad = new Panel { Dock = DockStyle.Fill, Padding = Ui.P(14, 0, 14, 0) };
-                pad.Controls.Add(list);
-                dlg.Controls.Add(pad);
-                dlg.Controls.Add(bar);
-                dlg.Controls.Add(info);
-                dlg.AcceptButton = ok;
-                dlg.CancelButton = cancel;
-                if (dlg.ShowDialog(this) != DialogResult.OK || list.SelectedIndex < 0) return;
-                var file = files[list.SelectedIndex].FullName;
-                Stack.RunOp("restore", () =>
+                Ask(Tone.Info, "No backups of " + name + " yet", "NAMP backs up every database automatically. You can also make the first backup now.", "Back up now", () => BackUp(name), "Close");
+                return;
+            }
+            var list = new Table(new[] { "|2.4", "|1" }, new string[0], 54) { Pick = true, Picked = 0, Dock = DockStyle.None, Height = Ui.S(54) * Math.Min(5, files.Count) };
+            foreach (var f in files)
+                list.Rows.Add(new TableRow { Tag = f.FullName, Glyph = Glyph.Clock, Soft = Theme.GraySoft, Strong = Theme.Muted, Cells = new[] {
+                    new TableCell { Text = When(f.LastWriteTime), Sub = f.Name, Strong = true },
+                    new TableCell { Text = Util.FormatBytes(f.Length), Color = Theme.Muted } } });
+            ShowCard(new DialogCard(Tone.Question, Glyph.Restore, "Restore " + name, "Choose the version to go back to. The current state is backed up first, so you can undo this.", list, "Restore this version", "Cancel"),
+                () => RestoreFrom(name, (string)list.Rows[list.Picked].Tag, false), null);
+        }
+
+        void RestoreFrom(string name, string file, bool withoutBackup)
+        {
+            Stack.RunOp("restore", () =>
+            {
+                if (!withoutBackup)
                 {
                     Log.Info("backup", "Saving the current state of " + name + " before restoring...");
-                    Backups.BackupDatabase(Stack.Db, name, true);
-                    Log.Info("backup", "Restoring " + name + " from " + Path.GetFileName(file) + "...");
-                    Backups.Import(Stack.Db, file, null);
-                    SafeInvoke(RefreshDatabases);
+                    if (Backups.BackupDatabase(Stack.Db, name, true) == null)
+                    {
+                        SafeInvoke(() => Ask(Tone.Danger, "Restore without a backup?", "The current state of " + name + " could not be backed up, so this restore could not be undone.", "Restore anyway", () => RestoreFrom(name, file, true)));
+                        return;
+                    }
+                }
+                Log.Info("backup", "Restoring " + name + " from " + Path.GetFileName(file) + "...");
+                bool ok = Backups.Import(Stack.Db, file, null);
+                SafeInvoke(() =>
+                {
+                    RefreshDatabases();
+                    if (ok) Say(name + " is restored");
+                    else Tell(Tone.Warning, "Restore did not finish", "Something went wrong while restoring " + name + ". The activity list on the Overview page says what.");
                 });
-            }
+            });
+        }
+
+        static string When(DateTime t)
+        {
+            int days = (DateTime.Today - t.Date).Days;
+            return (days == 0 ? "Today" : days == 1 ? "Yesterday" : t.ToString("ddd d MMM yyyy")) + ", " + t.ToString("HH:mm");
         }
 
         void RefreshDatabases()
         {
-            if (dbList == null || !prepared) return;
-            dbCount.Text = "Loading...";
+            if (!prepared) return;
+            int load = ++dbLoad;
             Task.Run(() =>
             {
                 string err = null;
-                List<MariaDb.DbInfo> dbs = null;
+                var rows = new List<TableRow>();
                 bool running = Stack.Db.IsRunning;
-                if (running) dbs = Stack.Db.ListDatabases(false, out err);
+                if (running)
+                    foreach (var d in Stack.Db.ListDatabases(false, out err))
+                    {
+                        var last = Backups.ListBackups(d.Name).FirstOrDefault();
+                        rows.Add(new TableRow { Tag = d.Name, Glyph = Glyph.Database, Soft = Theme.BlueSoft, Strong = Theme.Blue, Cells = new[] {
+                            new TableCell { Text = d.Name, Strong = true, Sub = d.Tables == 0 ? "No tables yet" : d.Tables == 1 ? "1 table" : d.Tables + " tables" },
+                            new TableCell { Text = Util.FormatBytes(d.Size) },
+                            new TableCell { Text = last == null ? "Not yet" : Util.Ago(last.LastWriteTime), Color = last == null ? Theme.Faint : Theme.Text } } });
+                    }
                 SafeInvoke(() =>
                 {
-                    string keep = SelectedDb(true);
-                    dbList.BeginUpdate();
-                    dbList.Items.Clear();
-                    if (!running) dbCount.Text = "The database is stopped - start it from Overview.";
-                    else if (err != null) dbCount.Text = "Error: " + err;
-                    else dbCount.Text = dbs.Count == 1 ? "1 database" : dbs.Count + " databases";
-                    if (dbs != null)
-                    {
-                        foreach (var d in dbs)
-                        {
-                            var backups = Backups.ListBackups(d.Name);
-                            var item = new ListViewItem(d.Name) { Tag = d.Name, Font = Theme.Semi };
-                            item.SubItems.Add(Util.FormatBytes(d.Size));
-                            item.SubItems.Add(d.Tables.ToString());
-                            item.SubItems.Add(backups.Count > 0 ? Util.Ago(backups[0].LastWriteTime) : "not yet");
-                            if (d.Name == keep) item.Selected = true;
-                            dbList.Items.Add(item);
-                        }
-                    }
-                    dbList.EndUpdate();
+                    if (load != dbLoad) return; // a newer request is on its way
+                    dbListUp = running;
+                    dbCount = running && err == null ? rows.Count : -1;
+                    if (!running) dbList.SetEmpty(Glyph.Database, "The database is stopped", "Your data is safe on disk. Start the database to see it here.", "Start database", StartDbHere);
+                    else if (err != null) dbList.SetEmpty(Glyph.Warning, "Could not read the databases", err, "Try again", RefreshDatabases);
+                    else dbList.SetEmpty(Glyph.Database, "No databases yet", "Create your first one above.");
+                    dbList.Rows.Clear();
+                    dbList.Rows.AddRange(rows);
+                    dbList.Reload();
                     UpdateProtection();
                 });
             });
+        }
+
+        void StartDbHere()
+        {
+            dbList.SetEmpty(Glyph.Clock, "Starting the database…", "This takes a few seconds.");
+            dbList.Reload();
+            Stack.RunOp("start MariaDB", () => { Stack.StartDb(); SafeInvoke(RefreshDatabases); });
         }
 
         // ==================================================================
@@ -585,120 +646,115 @@ namespace Namp
         Control BuildLogs()
         {
             var bar = new RoundPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = Ui.P(14, 12, 14, 10) };
-            var inner = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Top, AutoSize = true, BackColor = Color.White };
-            inner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            var inner = new TableLayoutPanel { ColumnCount = 4, Dock = DockStyle.Top, AutoSize = true, BackColor = Color.White };
+            inner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            inner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             inner.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            logSource = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = Ui.S(300), Font = Theme.Base, Margin = Ui.P(0, 4, 10, 0), MaxDropDownItems = 25, FlatStyle = FlatStyle.Flat };
-            logSource.SelectedIndexChanged += (s, e) => LoadLog(true);
-            var search = Ui.Input("Search...", out logSearch);
-            search.Width = Ui.S(240);
+            inner.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            logSource = new Select(260) { Dock = DockStyle.Fill };
+            logSource.Changed += (s, e) => LoadLog(true);
+            var search = Ui.Input("Search in this log", out logSearch);
+            search.Dock = DockStyle.Fill;
             logSearch.TextChanged += (s, e) => RenderLog();
             var clear = new FlatButton("Clear", BtnKind.Soft, Glyph.Delete);
             clear.Click += (s, e) => ClearLog();
-            var open = new FlatButton("Open file", BtnKind.Soft, Glyph.Doc);
-            open.Click += (s, e) => { var src = logSource.SelectedItem as LogSource; if (src != null) Util.OpenPath(src.Path); };
-            inner.Controls.Add(Ui.Row(logSource, search, clear, open), 0, 0);
-            logCount = Ui.Lbl("", Theme.Small, Theme.Muted);
-            logCount.Anchor = AnchorStyles.Right;
-            inner.Controls.Add(logCount, 1, 0);
-            logPath = Ui.Lbl("", Theme.Small, Theme.Faint);
-            logPath.Margin = Ui.P(2, 8, 0, 0);
+            var open = new FlatButton("Open file", BtnKind.Soft, Glyph.Doc) { Margin = new Padding(0) };
+            open.Click += (s, e) => { if (File.Exists(LogFile)) Util.OpenPath(LogFile); else Say("This log is still empty"); };
+            inner.Controls.Add(logSource, 0, 0);
+            inner.Controls.Add(search, 1, 0);
+            inner.Controls.Add(clear, 2, 0);
+            inner.Controls.Add(open, 3, 0);
+            logPath = new Label { Font = Theme.Small, ForeColor = Theme.Faint, AutoEllipsis = true, Dock = DockStyle.Fill, Height = Ui.S(18), Margin = Ui.P(0, 8, 8, 0), UseMnemonic = false };
+            logCount = new Label { Font = Theme.Small, ForeColor = Theme.Muted, TextAlign = ContentAlignment.TopRight, Dock = DockStyle.Fill, Height = Ui.S(18), Margin = Ui.P(0, 8, 0, 0) };
             inner.Controls.Add(logPath, 0, 1);
             inner.SetColumnSpan(logPath, 2);
+            inner.Controls.Add(logCount, 2, 1);
+            inner.SetColumnSpan(logCount, 2);
             bar.Controls.Add(inner);
 
             var card = new RoundPanel { Tag = "fill", Padding = Ui.P(16, 12, 6, 10), Margin = new Padding(0) };
-            logBox = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Color.White, Font = Theme.Mono, DetectUrls = false, WordWrap = false, HideSelection = false };
+            logBox = new LogView(2);
             card.Controls.Add(logBox);
-            return Ui.Stack(new Padding(0), Ui.PageTitle("Logs", "Live view - newest lines at the bottom"), bar, card);
+            return Ui.Stack(Ui.P(0, 22, 0, 20), Ui.PageTitle("Logs", "Live view - newest lines at the bottom"), bar, card);
         }
 
-        void PopulateLogSources(string select)
+        string LogFile { get { return logSource.Selected == null ? null : (string)logSource.Selected.Tag; } }
+
+        void PopulateLogSources()
         {
-            var current = select ?? (logSource.SelectedItem is LogSource ? ((LogSource)logSource.SelectedItem).Path : Paths.ApacheErrorLog);
-            var list = new List<LogSource>
+            string wanted = wantedLog ?? LogFile ?? Paths.ApacheErrorLog;
+            wantedLog = null;
+            var list = new List<Choice>();
+            Action<string, string, string, string> add = (group, label, text, path) =>
             {
-                new LogSource { Name = "Web server - errors", Path = Paths.ApacheErrorLog },
-                new LogSource { Name = "Web server - visits", Path = Paths.ApacheAccessLog },
-                new LogSource { Name = "Database", Path = Paths.MariaErrorLog },
-                new LogSource { Name = "PHP errors", Path = Paths.PhpErrorLog },
-                new LogSource { Name = "NAMP", Path = Paths.AppLog },
+                long size = Util.FileSize(path);
+                list.Add(new Choice { Group = group, Label = label, Text = text, Tag = path, Hint = size > 0 ? Util.FormatBytes(size) : "empty" });
             };
+            add("Servers", "Web server errors", "Web server errors", Paths.ApacheErrorLog);
+            add("Servers", "Web server visits", "Web server visits", Paths.ApacheAccessLog);
+            add("Servers", "Database", "Database", Paths.MariaErrorLog);
+            add("Servers", "PHP errors", "PHP errors", Paths.PhpErrorLog);
+            add("Servers", "NAMP itself", "NAMP itself", Paths.AppLog);
             foreach (var d in Settings.Current.Domains)
             {
-                list.Add(new LogSource { Name = d.Domain + " - errors", Path = SiteLog(d.Domain, "error") });
-                list.Add(new LogSource { Name = d.Domain + " - PHP errors", Path = SiteLog(d.Domain, "php") });
-                list.Add(new LogSource { Name = d.Domain + " - visits", Path = SiteLog(d.Domain, "access") });
+                add(d.Domain, "Errors", d.Domain + " - errors", SiteLog(d.Domain, "error"));
+                add(d.Domain, "PHP errors", d.Domain + " - PHP errors", SiteLog(d.Domain, "php"));
+                add(d.Domain, "Visits", d.Domain + " - visits", SiteLog(d.Domain, "access"));
             }
-            logSource.BeginUpdate();
-            logSource.Items.Clear();
-            foreach (var s in list) logSource.Items.Add(s);
-            var match = list.FirstOrDefault(s => string.Equals(s.Path, current, StringComparison.OrdinalIgnoreCase));
-            logSource.SelectedItem = match ?? list[0];
-            logSource.EndUpdate();
+            logSource.Fill(list, Math.Max(0, list.FindIndex(c => string.Equals((string)c.Tag, wanted, StringComparison.OrdinalIgnoreCase))));
         }
 
         void OpenLogFor(string path)
         {
+            wantedLog = path;
+            logSearch.Text = "";
             ShowPage("logs");
-            PopulateLogSources(path);
-            LoadLog(true);
         }
 
         void LoadLog(bool force)
         {
-            var src = logSource.SelectedItem as LogSource;
-            if (src == null) return;
-            long size = Util.FileSize(src.Path);
-            if (!force && src.Path == lastLogPath && size == lastLogSize) return;
-            lastLogPath = src.Path;
+            string file = LogFile;
+            if (file == null) return;
+            long size = Util.FileSize(file);
+            if (!force && file == lastLogPath && (size == lastLogSize || logBox.Reading)) return;
+            lastLogPath = file;
             lastLogSize = size;
-            logPath.Text = src.Path;
-            logLines = File.Exists(src.Path) && size > 0 ? Util.TailLines(src.Path, 2000) : new List<string> { "Nothing logged yet." };
+            logPath.Text = file;
+            logLines = size > 0 ? Util.TailLines(file, 2000) : new List<string>();
             RenderLog();
         }
 
-        [DllImport("user32.dll")]
-        static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
-
         void RenderLog()
         {
-            string q = (logSearch.Text ?? "").Trim();
+            string q = logSearch.Text.Trim();
             var lines = q.Length == 0 ? logLines : logLines.Where(l => l.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
-            logCount.Text = lines.Count + " lines";
-            SendMessage(logBox.Handle, 0x000B /* WM_SETREDRAW */, IntPtr.Zero, IntPtr.Zero);
-            logBox.Clear();
-            foreach (var l in lines)
-            {
-                Color c = Theme.Text;
-                string low = l.ToLowerInvariant();
-                if (low.Contains("error") || low.Contains("fatal") || low.Contains("crit") || low.Contains("emerg")) c = Theme.Red;
-                else if (low.Contains("warn")) c = Theme.Amber;
-                else if (low.Contains("[note]") || low.Contains("notice")) c = Theme.Muted;
-                logBox.SelectionStart = logBox.TextLength;
-                logBox.SelectionColor = c;
-                logBox.AppendText(l + "\n");
-            }
-            SendMessage(logBox.Handle, 0x000B, (IntPtr)1, IntPtr.Zero);
-            logBox.Invalidate();
-            logBox.SelectionStart = logBox.TextLength;
-            logBox.ScrollToCaret();
+            logCount.Text = q.Length > 0 ? lines.Count + " of " + logLines.Count + " lines" : lines.Count == 1 ? "1 line" : lines.Count + " lines";
+            if (lines.Count == 0) logBox.Show(new[] { new LogLine { Text = q.Length > 0 ? "No line contains \"" + q + "\"." : "Nothing logged yet.", Color = Theme.Faint } });
+            else logBox.Show(lines.Select(l => new LogLine { Text = l, Color = LogColour(l) }));
+        }
+
+        static readonly string[] Bad = { "error", "fatal", "crit", "emerg" }, Calm = { "[note]", "notice" };
+        static Color LogColour(string line)
+        {
+            Func<string, bool> has = word => line.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0;
+            return Bad.Any(has) ? Theme.Red : has("warn") ? Theme.Amber : Calm.Any(has) ? Theme.Muted : Theme.Text;
         }
 
         void ClearLog()
         {
-            var src = logSource.SelectedItem as LogSource;
-            if (src == null || !File.Exists(src.Path)) return;
-            if (MessageBox.Show(this, "Clear this log?", "Clear log", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            try
+            string file = LogFile;
+            if (file == null || Util.FileSize(file) <= 0) { Say("This log is already empty"); return; }
+            Ask(Tone.Danger, "Clear this log?", "All lines of \"" + logSource.Text + "\" are deleted. Your sites and databases are not affected.", "Clear log", () =>
             {
-                using (var fs = new FileStream(src.Path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) fs.SetLength(0);
-                LoadLog(true);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, "This log is in use (" + ex.Message + "). Stop the service and try again.", "Clear log", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
+                try
+                {
+                    using (var fs = new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) fs.SetLength(0);
+                    PopulateLogSources();
+                    LoadLog(true);
+                    Say("Log cleared");
+                }
+                catch (Exception ex) { Tell(Tone.Warning, "Log not cleared", ex.Message + "\nStop the server that writes it and try again."); }
+            });
         }
 
         // ==================================================================
@@ -706,121 +762,156 @@ namespace Namp
         // ==================================================================
         Control BuildSettings()
         {
-            httpPort = Ui.Num(1, 65535);
-            httpsPort = Ui.Num(1, 65535);
-            dbPort = Ui.Num(1, 65535);
-            phpVersion = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = Ui.S(200), Font = Theme.Base, Margin = Ui.P(0, 2, 18, 8), FlatStyle = FlatStyle.Flat };
-            phpVersion.Items.Add("PHP 8.5 (latest)");
-            phpVersion.Items.Add("PHP 8.3");
-            var ports = Card("Server", Ui.Row(Field("PHP version", phpVersion), Field("Web (HTTP)", httpPort), Field("Web (HTTPS)", httpsPort), Field("Database", dbPort)));
+            httpPort = new NumberField(1, 65535, 104);
+            httpsPort = new NumberField(1, 65535, 104);
+            dbPort = new NumberField(1, 65535, 104);
+            phpVersion = new Select(210);
+            phpVersion.Fill(Versions.PhpBranches.Select(b => new Choice { Tag = b, Text = "PHP " + b, Hint = b == "8.5" ? "recommended" : b == Versions.PhpBranches[0] ? "newest" : "for older projects" }), 1);
+            var server = Card("Server", Ui.Row(Field("PHP version", phpVersion), Field("HTTP port", httpPort), Field("HTTPS port", httpsPort), Field("Database port", dbPort)));
 
-            chkHttps = Ui.Check("HTTPS for local sites (NAMP's own certificate - trusted on this PC, valid only for local names)");
-            chkAutoStart = Ui.Check("Start the web server and database when NAMP opens");
-            chkAutoRestart = Ui.Check("Restart a service automatically if it crashes");
-            chkLan = Ui.Check("Allow phones and other computers on my network to open my sites");
-            var options = Card("Options", Column(chkHttps, chkAutoStart, chkAutoRestart, chkLan));
+            https = new Toggle("HTTPS for local sites", "Trusted on this PC, for local names only", false);
+            autoStart = new Toggle("Start servers when NAMP opens", "Web server and database");
+            autoRestart = new Toggle("Restart after a crash", "A server that stops by itself is started again");
+            lan = new Toggle("Open my sites on phones", "Also on other computers in this network");
+            var options = Card("Options", https, autoStart, autoRestart, lan);
 
-            backupEvery = Ui.Num(0, 1440);
-            backupKeep = Ui.Num(1, 500);
-            chkSnapshot = Ui.Check("Keep a last-good copy of the database files every time it stops cleanly");
-            var every = Ui.Lbl("Back up every database every", Theme.Base, Theme.Text);
-            every.Margin = Ui.P(0, 6, 8, 0);
-            var mins = Ui.Lbl("minutes (0 = off), keep", Theme.Base, Theme.Text);
-            mins.Margin = Ui.P(0, 6, 8, 0);
-            var vers = Ui.Lbl("versions", Theme.Base, Theme.Text);
-            vers.Margin = Ui.P(0, 6, 0, 0);
-            backupEvery.Margin = Ui.P(0, 2, 8, 8);
-            backupKeep.Margin = Ui.P(0, 2, 8, 8);
-            var backups = Card("Backups", Column(Ui.Row(every, backupEvery, mins, backupKeep, vers), chkSnapshot));
+            backupEvery = new Select(180);
+            backupKeep = new NumberField(1, 500, 104);
+            snapshot = new Toggle("Keep a safe copy of the data", "Saved each time the database stops cleanly");
+            var numbers = Ui.Row(Field("Automatic backup", backupEvery), Field("Versions to keep", backupKeep));
+            numbers.Margin = Ui.P(0, 0, 0, 12);
+            backupInfo = Ui.Lbl("", Theme.Small, Theme.Muted);
+            backupInfo.Margin = Ui.P(0, 8, 0, 10);
+            var show = new FlatButton("Open backups", BtnKind.Soft, Glyph.Folder);
+            show.Click += (s, e) => { Directory.CreateDirectory(Paths.Backups); Util.OpenPath(Paths.Backups); };
+            var backups = Card("Backups", numbers, snapshot, backupInfo, show);
 
-            var save = new FlatButton("Save settings", BtnKind.Primary, null);
+            save = new FlatButton("Save changes", BtnKind.Primary) { Enabled = false };
             save.Click += (s, e) => SaveSettings();
             var folder = new FlatButton("Open NAMP folder", BtnKind.Soft, Glyph.Folder);
             folder.Click += (s, e) => Util.OpenPath(Paths.Root);
-            var actions = Ui.Row(save, folder);
-            actions.Margin = Ui.P(0, 0, 0, 14);
+            saveHint = new Hint("") { Margin = Ui.P(6, 8, 0, 0) };
+            var actions = Ui.Row(save, folder, saveHint);
+            actions.Margin = Ui.P(0, 0, 0, 12);
             aboutLabel = Ui.Lbl("", Theme.Small, Theme.Muted);
 
-            var page = Ui.Stack(new Padding(0), Ui.PageTitle("Settings", null), ports, options, backups, actions, aboutLabel);
-            page.AutoScroll = true;
-            return page;
+            foreach (var n in new[] { httpPort, httpsPort, dbPort, backupKeep }) n.Changed += SettingChanged;
+            foreach (var t in new[] { https, autoStart, autoRestart, lan, snapshot }) t.Changed += SettingChanged;
+            phpVersion.Changed += SettingChanged;
+            backupEvery.Changed += SettingChanged;
+
+            return new ScrollPage(Ui.Stack(Ui.P(0, 22, 0, 20), Ui.PageTitle("Settings", null), server, Ui.Columns(14, options, backups), actions, aboutLabel));
         }
 
-        static Control Card(string title, Control body)
+        static RoundPanel Card(string title, params Control[] rows)
         {
-            var c = new RoundPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
-            var f = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Dock = DockStyle.Top, BackColor = Color.White };
+            var card = new RoundPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+            var t = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, BackColor = Color.White };
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             var h = Ui.Lbl(title, Theme.H2, Theme.Text);
             h.Margin = Ui.P(0, 0, 0, 10);
-            f.Controls.Add(h);
-            f.Controls.Add(body);
-            c.Controls.Add(f);
-            return c;
-        }
-
-        static Control Column(params Control[] controls)
-        {
-            var f = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, BackColor = Color.White, Margin = new Padding(0) };
-            f.Controls.AddRange(controls);
-            return f;
+            t.Controls.Add(h);
+            foreach (var r in rows)
+            {
+                if (r is Toggle) r.Dock = DockStyle.Fill;
+                t.Controls.Add(r);
+            }
+            card.Controls.Add(t);
+            return card;
         }
 
         static Control Field(string label, Control input)
         {
+            var f = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = Color.White, Margin = Ui.P(0, 0, 8, 0) };
             var l = Ui.Lbl(label, Theme.Small, Theme.Muted);
             l.Margin = Ui.P(0, 0, 0, 4);
-            return Column(l, input);
+            input.Margin = new Padding(0);
+            f.Controls.Add(l);
+            f.Controls.Add(input);
+            return f;
+        }
+
+        int ChosenBackup { get { return backupEvery.Selected == null ? Settings.Current.BackupIntervalMinutes : (int)backupEvery.Selected.Tag; } }
+
+        static string Every(int minutes)
+        {
+            return minutes <= 0 ? "Off" : minutes == 60 ? "Every hour" : minutes == 1440 ? "Once a day" :
+                minutes % 60 == 0 ? "Every " + minutes / 60 + " hours" : "Every " + minutes + " minutes";
+        }
+
+        string ChosenPhp { get { return phpVersion.Selected == null ? Settings.Current.PhpVersion : (string)phpVersion.Selected.Tag; } }
+
+        void SettingChanged(object sender, EventArgs e)
+        {
+            if (filling) return;
+            var s = Settings.Current;
+            save.Enabled = ChosenPhp != s.PhpVersion || httpPort.Value != s.ApachePort || httpsPort.Value != s.HttpsPort || dbPort.Value != s.MySqlPort ||
+                https.Checked != s.EnableHttps || autoStart.Checked != s.AutoStart || autoRestart.Checked != s.AutoRestart || lan.Checked != s.LanAccess ||
+                snapshot.Checked != s.SnapshotOnStop || ChosenBackup != s.BackupIntervalMinutes || backupKeep.Value != s.BackupKeep;
+            saveHint.Say(save.Enabled ? "Not saved yet" : "", Theme.Amber);
         }
 
         void LoadSettingsIntoForm()
         {
             var s = Settings.Current;
+            filling = true;
+            foreach (var c in phpVersion.Items) c.Text = "PHP " + Versions.PhpFull((string)c.Tag);
+            phpVersion.Fill(phpVersion.Items.ToList(), Math.Max(0, Array.IndexOf(Versions.PhpBranches, s.PhpVersion)));
             httpPort.Value = s.ApachePort;
             httpsPort.Value = s.HttpsPort;
             dbPort.Value = s.MySqlPort;
-            chkHttps.Checked = s.EnableHttps;
-            phpVersion.SelectedIndex = s.PhpVersion == "8.3" ? 1 : 0;
-            chkAutoStart.Checked = s.AutoStart;
-            chkAutoRestart.Checked = s.AutoRestart;
-            chkLan.Checked = s.LanAccess;
-            chkSnapshot.Checked = s.SnapshotOnStop;
-            backupEvery.Value = Math.Min(1440, s.BackupIntervalMinutes);
-            backupKeep.Value = Math.Max(1, Math.Min(500, s.BackupKeep));
+            https.Checked = s.EnableHttps;
+            autoStart.Checked = s.AutoStart;
+            autoRestart.Checked = s.AutoRestart;
+            lan.Checked = s.LanAccess;
+            snapshot.Checked = s.SnapshotOnStop;
+            var times = new[] { 0, 15, 30, 60, 180, 360, 1440, Math.Max(0, s.BackupIntervalMinutes) }.Distinct().OrderBy(m => m).ToList();
+            backupEvery.Fill(times.Select(m => new Choice { Tag = m, Text = Every(m), Hint = m == 60 ? "recommended" : null }), times.IndexOf(Math.Max(0, s.BackupIntervalMinutes)));
+            backupKeep.Value = s.BackupKeep;
+            filling = false;
+            save.Enabled = false;
+            saveHint.Say("", Theme.Muted);
             aboutLabel.Text = "NAMP " + Versions.Namp + "  ·  Apache " + Versions.Apache + "  ·  PHP " + Versions.Php + "  ·  MariaDB " + Versions.MariaDb +
-                "  ·  phpMyAdmin " + Versions.PhpMyAdmin + "\n" + Paths.Root;
+                "  ·  phpMyAdmin " + Versions.PhpMyAdmin;
         }
 
         void SaveSettings()
         {
             var s = Settings.Current;
-            int newHttp = (int)httpPort.Value, newHttps = (int)httpsPort.Value, newDb = (int)dbPort.Value;
-            if (new[] { newHttp, newHttps, newDb }.Distinct().Count() != 3)
+            if (new[] { httpPort.Value, httpsPort.Value, dbPort.Value }.Distinct().Count() != 3)
             {
-                MessageBox.Show(this, "The three ports must be different.", "Settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                saveHint.Say("The three ports must be different.", Theme.Red);
                 return;
             }
-            string newPhp = phpVersion.SelectedIndex == 1 ? "8.3" : "8.5";
-            bool webChanged = newHttp != s.ApachePort || newHttps != s.HttpsPort || chkHttps.Checked != s.EnableHttps || chkLan.Checked != s.LanAccess || newPhp != s.PhpVersion;
-            s.PhpVersion = newPhp;
-            bool dbChanged = newDb != s.MySqlPort;
-            s.ApachePort = newHttp;
-            s.HttpsPort = newHttps;
-            s.MySqlPort = newDb;
-            s.EnableHttps = chkHttps.Checked;
-            s.LanAccess = chkLan.Checked;
-            s.AutoStart = chkAutoStart.Checked;
-            s.AutoRestart = chkAutoRestart.Checked;
-            s.SnapshotOnStop = chkSnapshot.Checked;
-            s.BackupIntervalMinutes = (int)backupEvery.Value;
-            s.BackupKeep = (int)backupKeep.Value;
+            bool dbChanged = dbPort.Value != s.MySqlPort;
+            bool webChanged = dbChanged || httpPort.Value != s.ApachePort || httpsPort.Value != s.HttpsPort || https.Checked != s.EnableHttps || lan.Checked != s.LanAccess || ChosenPhp != s.PhpVersion;
+            s.PhpVersion = ChosenPhp;
+            s.ApachePort = httpPort.Value;
+            s.HttpsPort = httpsPort.Value;
+            s.MySqlPort = dbPort.Value;
+            s.EnableHttps = https.Checked;
+            s.LanAccess = lan.Checked;
+            s.AutoStart = autoStart.Checked;
+            s.AutoRestart = autoRestart.Checked;
+            s.SnapshotOnStop = snapshot.Checked;
+            s.BackupIntervalMinutes = ChosenBackup;
+            s.BackupKeep = backupKeep.Value;
+            save.Enabled = false;
+            saveHint.Say("Saving…", Theme.Muted);
             Stack.RunOp("save settings", () =>
             {
                 s.Save();
                 Configs.WriteAll();
+                if (!Stack.TestMode) Configs.EnsurePhpOnPath();
                 Log.Ok("main", "Settings saved.");
                 if (dbChanged && Stack.Db.IsRunning) { Stack.StopDb(false); Stack.StartDb(); }
-                if ((webChanged || dbChanged) && Stack.Apache.IsRunning) { Stack.Apache.Stop(); Stack.Apache.Start(); }
-                SafeInvoke(() => { RefreshSites(); LoadSettingsIntoForm(); });
+                if (webChanged && Stack.Apache.IsRunning) { Stack.Apache.Stop(); Stack.Apache.Start(); }
+                SafeInvoke(() =>
+                {
+                    RefreshSites();
+                    if (!save.Enabled) LoadSettingsIntoForm(); // unless something was changed again meanwhile
+                    Say("Settings saved");
+                });
             });
         }
 
@@ -836,9 +927,12 @@ namespace Namp
                 try
                 {
                     bool a = Stack.Apache.IsRunning;
-                    httpsTrusted = Demo || (Configs.HttpsActive && Ssl.IsTrusted());
+                    httpsTrusted = Configs.HttpsActive && Ssl.IsTrusted();
+                    string ip = Util.LanAddress();
+                    bool moved = ip != lanIp; // other Wi-Fi: the addresses for phones change
+                    lanIp = ip;
                     bool d = Stack.Db.IsRunning;
-                    SafeInvoke(() => ApplyStatus(a, d));
+                    SafeInvoke(() => { ApplyStatus(a, d); if (moved && currentPage == "sites") RefreshSites(); });
                 }
                 catch { }
                 finally { refreshing = false; }
@@ -859,13 +953,14 @@ namespace Namp
             {
                 string http = s.BaseUrl;
                 web.Detail.Text = http + (Configs.HttpsActive ? "\nhttps://localhost" + (s.HttpsPort == 443 ? "" : ":" + s.HttpsPort) + (httpsTrusted ? "  -  secure, trusted certificate" : "  -  certificate not trusted yet") : "\nHTTPS off") +
-                    "\n" + s.Domains.Count + (s.Domains.Count == 1 ? " local site" : " local sites");
+                    "\n" + s.Domains.Count + (s.Domains.Count == 1 ? " local site" : " local sites") +
+                    (s.LanAccess && lanIp != null ? "  ·  on your network: http://" + lanIp + (s.ApachePort == 80 ? "" : ":" + s.ApachePort) : "");
             }
             else web.Detail.Text = "Not running.\nStart it to open your sites.\n ";
             web.Toggle.Set(a ? "Stop" : "Start", a ? BtnKind.Soft : BtnKind.Primary, a ? Glyph.Stop : Glyph.Play);
             web.Toggle.Enabled = enabled;
 
-            db.Sub.Text = "MariaDB " + Versions.MariaDb + " LTS  ·  phpMyAdmin " + Versions.PhpMyAdmin;
+            db.Sub.Text = "MariaDB " + Versions.MariaDb + " LTS";
             db.Status.Set(d ? "Running" : "Stopped", d ? Theme.GreenSoft : Theme.GraySoft, d ? Theme.Green : Theme.Muted);
             var last = Backups.LastBackupRun();
             var snap = Backups.LatestSnapshot();
@@ -882,6 +977,8 @@ namespace Namp
             else if (any) sideStatus.Set("Partly running", Theme.AmberSoft, Theme.Amber);
             else sideStatus.Set("Stopped", Theme.GraySoft, Theme.Muted);
             UpdateProtection();
+            // The list follows the server: load it again when the database was started or stopped meanwhile.
+            if (!busy && currentPage == "databases" && dbListUp != d) { dbListUp = d; RefreshDatabases(); }
         }
 
         void UpdateProtection()
@@ -889,41 +986,26 @@ namespace Namp
             if (!prepared || dbFoot == null) return;
             var snap = Backups.LatestSnapshot();
             int every = Settings.Current.BackupIntervalMinutes;
-            dbFoot.Text = "Protected: durable writes  ·  clean stop at Windows shutdown  ·  automatic repair  ·  safe copy " +
-                (snap != null ? snap.Time.ToString("g") : "after first clean stop") + "  ·  " +
-                (every > 0 ? "backups every " + every + " min (" + Settings.Current.BackupKeep + " kept)" : "automatic backups off");
+            string copy = "Safe copy: " + (snap != null ? When(snap.Time).ToLowerInvariant() : "after the first clean stop");
+            var last = Backups.LastBackupRun();
+            dbFoot.Text = (dbCount < 0 ? "" : dbCount == 1 ? "1 database  ·  " : dbCount + " databases  ·  ") + "Protected against power cuts  ·  " + copy + "  ·  " +
+                (every > 0 ? "Backup " + Every(every).ToLowerInvariant() + ", " + Settings.Current.BackupKeep + " kept" : "Automatic backups are off");
+            backupInfo.Text = "Last backup: " + (last.HasValue ? Util.Ago(last.Value) : "not yet") + "  ·  " + copy;
         }
 
         void UpdateBusy()
         {
-            busyLabel.Text = Stack.Busy ? "Working..." : "";
+            busyLabel.Text = Stack.Busy ? "Working…" : "";
             Tick();
         }
 
         // ==================================================================
         // Activity feed
         // ==================================================================
-        void AppendActivity(LogEntry e)
+        static LogLine Line(LogEntry e)
         {
-            var rtb = activity;
-            if (rtb.TextLength > 300000)
-            {
-                rtb.Select(0, rtb.TextLength / 2);
-                rtb.SelectedText = "";
-            }
-            Append(rtb, e.Time.ToString("HH:mm:ss") + "   ", Theme.Faint);
-            Color c = e.Level == LogLevel.Error ? Theme.Red : e.Level == LogLevel.Warn ? Theme.Amber : e.Level == LogLevel.Ok ? Theme.Green : Theme.Text;
-            Append(rtb, e.Message + "\n", c);
-            rtb.SelectionStart = rtb.TextLength;
-            rtb.ScrollToCaret();
-        }
-
-        static void Append(RichTextBox rtb, string text, Color color)
-        {
-            rtb.SelectionStart = rtb.TextLength;
-            rtb.SelectionLength = 0;
-            rtb.SelectionColor = color;
-            rtb.AppendText(text);
+            return new LogLine { Time = e.Time.ToString("HH:mm:ss") + "   ", Text = e.Message,
+                Color = e.Level == LogLevel.Error ? Theme.Red : e.Level == LogLevel.Warn ? Theme.Amber : e.Level == LogLevel.Ok ? Theme.Green : Theme.Text };
         }
 
         // ==================================================================
@@ -932,8 +1014,8 @@ namespace Namp
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
-            foreach (var entry in Log.Recent()) AppendActivity(entry);
-            Log.Added += entry => SafeInvoke(() => AppendActivity(entry));
+            activity.Show(Log.Recent().Select(Line));
+            Log.Added += entry => SafeInvoke(() => activity.Add(Line(entry)));
             timer = new Timer { Interval = 1500 };
             timer.Tick += (s, ev) => Tick();
             timer.Start();
@@ -966,9 +1048,8 @@ namespace Namp
             e.Cancel = true;
             if (closing) return;
             closing = true;
-            busyLabel.Text = "Stopping safely - please wait...";
-            content.Enabled = false;
-            toggleAll.Enabled = false;
+            CancelLayers(); // a question that is still open counts as "no"
+            if (apacheUp || dbUp || Stack.Busy) ShowWait("Stopping safely", "NAMP closes the database properly so that nothing can be lost. This takes a few seconds.");
             Stack.RunOp("shutdown", () => Stack.StopAll(true)).ContinueWith(t => SafeInvoke(() => { reallyClose = true; Close(); }));
         }
 
@@ -1002,14 +1083,19 @@ namespace Namp
             base.WndProc(ref m);
         }
 
-        bool ConfirmFromWorker(string title, string message)
+        /// <summary>A question from a background operation; waits for the answer.</summary>
+        bool ConfirmFromWorker(string title, string message, string yes)
         {
             bool result = false;
-            if (IsDisposed) return false;
-            Invoke(new Action(() =>
+            var answered = new ManualResetEvent(false);
+            if (closing || IsDisposed || !IsHandleCreated) return false;
+            BeginInvoke(new Action(() =>
             {
-                result = MessageBox.Show(this, message, title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1) == DialogResult.Yes;
+                if (closing) { answered.Set(); return; }
+                Ask(Tone.Warning, title, message, yes, () => { result = true; answered.Set(); }, "Not now", () => answered.Set());
+                Activate();
             }));
+            answered.WaitOne();
             return result;
         }
 

@@ -92,6 +92,30 @@ namespace Namp
             finally { CloseHandle(h); }
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("ntdll.dll")]
+        static extern int NtQueryInformationFile(IntPtr file, IntPtr[] ioStatus, IntPtr buffer, int length, int infoClass);
+
+        /// <summary>Ids of the processes that have a file open, or null if Windows cannot tell.</summary>
+        public static List<int> ProcessesUsingFile(string path)
+        {
+            // Asking for the attributes only never gets in the way of the program that owns the file.
+            IntPtr h = CreateFile(path, 0x80 /* FILE_READ_ATTRIBUTES */, 7 /* share everything */, IntPtr.Zero, 3 /* OPEN_EXISTING */, 0, IntPtr.Zero);
+            if (h == new IntPtr(-1)) return null;
+            const int size = 32 * 1024; // room for about 4000 processes
+            IntPtr buf = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (NtQueryInformationFile(h, new IntPtr[2], buf, size, 47 /* FileProcessIdsUsingFileInformation */) != 0) return null;
+                var list = new List<int>();
+                int count = Marshal.ReadInt32(buf);
+                for (int i = 1; i <= count; i++) list.Add((int)Marshal.ReadIntPtr(buf, i * IntPtr.Size));
+                return list;
+            }
+            finally { Marshal.FreeHGlobal(buf); CloseHandle(h); }
+        }
+
         // ---------------- Windows shutdown cooperation ----------------
         [DllImport("kernel32.dll")]
         public static extern bool SetProcessShutdownParameters(uint level, uint flags);

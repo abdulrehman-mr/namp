@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NAMP · Free local web server for Windows · by Lvato</title>
-<meta name="description" content="NAMP is a free local web server for Windows: Apache, PHP 8.5, MariaDB and phpMyAdmin in one installer. Local .local domains with HTTPS, and a database that survives power cuts.">
+<meta name="description" content="NAMP is a free local web server for Windows: Apache, PHP 8.6, 8.5 and 8.3, MariaDB and phpMyAdmin in one installer. Local .local domains with HTTPS, and a database that survives power cuts.">
 <meta property="og:title" content="NAMP · Free local web server for Windows">
-<meta property="og:description" content="Apache, PHP 8.5, MariaDB and phpMyAdmin in one installer. Real .local domains with HTTPS. A database that survives power cuts.">
+<meta property="og:description" content="Apache, PHP 8.6, 8.5 and 8.3, MariaDB and phpMyAdmin in one installer. Real .local domains with HTTPS. A database that survives power cuts.">
 <meta property="og:image" content="assets/namp-overview.png">
 <link rel="icon" href="favicon.ico">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -233,7 +233,7 @@
         <svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
         GitHub<span class="sep"></span><span class="stars"></span>
       </a>
-      <a class="btn primary" href="https://github.com/abdulrehman-mr/namp/releases/download/v1.0.0/NAMP-Setup-1.0.0.exe">Download</a>
+      <a class="btn primary" href="https://github.com/abdulrehman-mr/namp/releases/download/v1.0.1/NAMP-Setup-1.0.1.exe">Download</a>
     </div>
   </div>
 </header>
@@ -252,21 +252,21 @@
     <div class="wrap">
       <span class="tag">Free · Windows 11</span>
       <div class="dots"><h1>Meet NAMP<span class="dot"></span></h1></div>
-      <p class="lead">Apache, PHP 8.5, MariaDB and phpMyAdmin in one installer. Real <b>.local</b> domains with HTTPS, and a database that survives power cuts.</p>
+      <p class="lead">Apache, PHP 8.6, 8.5 and 8.3, MariaDB and phpMyAdmin in one installer. Real <b>.local</b> domains with HTTPS, and a database that survives power cuts.</p>
       <div class="cta">
-        <a class="btn primary" href="https://github.com/abdulrehman-mr/namp/releases/download/v1.0.0/NAMP-Setup-1.0.0.exe">
+        <a class="btn primary" href="https://github.com/abdulrehman-mr/namp/releases/download/v1.0.1/NAMP-Setup-1.0.1.exe">
           <svg viewBox="0 0 16 16" fill="currentColor"><path d="M0 2.3 6.5 1.4v6.2H0zM7.3 1.3 16 0v7.6H7.3zM0 8.4h6.5v6.2L0 13.7zm7.3 0H16V16l-8.7-1.2z"/></svg>
           Download for Windows
         </a>
         <a class="btn" href="#features">See what's inside</a>
       </div>
-      <p class="fine">Free · 110 MB · Windows 11 64-bit · <a href="#faq">Coming from XAMPP?</a></p>
+      <p class="fine">Free · 138 MB · Windows 11 64-bit · <a href="#faq">Coming from XAMPP?</a></p>
 
       <div class="mat hero-media">
         <div class="paper" style="left:3%; top:5%; width:52%; height:90%; transform:rotate(-2deg)"></div>
         <div class="paper plain" style="right:2%; top:9%; width:55%; height:84%; transform:rotate(1.6deg)"></div>
         <div class="paper peach" style="left:34%; bottom:-8%; width:36%; height:40%; transform:rotate(-4deg)"></div>
-        <img class="shot" src="assets/namp-overview.png" alt="NAMP control panel: web server and database running, quick actions and activity feed" width="1221" height="831">
+        <img class="shot" src="assets/namp-overview.png" alt="NAMP control panel: web server and database running, quick actions and activity feed" width="1220" height="831">
       </div>
     </div>
   </section>
@@ -279,9 +279,9 @@
         <p class="sub">We crash the database on purpose in every build. Here is what our test suite measures.</p>
       </div>
       <div class="stats">
-        <div class="stat"><b>0 of 8,750</b><span>committed rows lost</span><small>Database killed mid-write with three busy writers, then restarted.</small></div>
+        <div class="stat"><b>0 of 19,550</b><span>committed rows lost</span><small>Database killed mid-write with busy writers, once per PHP version, then restarted.</small></div>
         <div class="stat"><b>3 of 3</b><span>damage cases repaired</span><small>Corrupted Aria log, destroyed redo log, safe-mode rebuild - no clicks needed.</small></div>
-        <div class="stat"><b>42</b><span>end-to-end checks</span><small>Web, PHP, HTTPS, phpMyAdmin, backups and recovery on every build.</small></div>
+        <div class="stat"><b>62</b><span>end-to-end checks</span><small>Web, HTTPS, phpMyAdmin, backups and recovery, on every build and all three PHP versions.</small></div>
         <div class="stat"><b>0</b><span>admin prompts after install</span><small>A small helper service handles hosts and certificates for you.</small></div>
       </div>
       <p class="center-link"><a href="#power">How NAMP protects your data</a></p>
@@ -301,12 +301,12 @@
             <div class="paper" style="left:-4%; top:6%; width:62%; height:92%; transform:rotate(-3deg)"></div>
             <div class="paper peach" style="right:-6%; top:-6%; width:46%; height:60%; transform:rotate(5deg)"></div>
             <div class="sticker" style="width:78px; height:78px; right:7%; bottom:8%"></div>
-            <img class="shot" src="assets/namp-sites.png" alt="NAMP Sites page with shop.local, blog.test and client-portal.local over HTTPS" loading="lazy">
+            <img class="shot" src="assets/namp-sites.png" alt="NAMP Sites page: local sites over HTTPS, with the Manage menu of app.local open" loading="lazy">
           </div>
           <div>
             <h3>Every project gets a real domain</h3>
             <p>Type <code>myshop</code> and open <code>https://myshop.local</code>. NAMP updates the hosts file and issues a certificate your browser trusts, so HTTPS redirects and secure cookies work exactly like on your live server.</p>
-            <p>Each site has its own error, visit and PHP logs, one click away.</p>
+            <p>Serve a folder, or forward the domain to a dev server like <code>127.0.0.1:5173</code>. The Manage button of each site changes its folder, copies its address and opens its logs.</p>
           </div>
         </div>
 
@@ -328,11 +328,11 @@
           <div class="mat light">
             <div class="paper" style="left:-3%; top:8%; width:58%; height:96%; transform:rotate(-2deg)"></div>
             <div class="paper peach" style="right:-4%; top:-10%; width:44%; height:52%; transform:rotate(4deg)"></div>
-            <img class="shot" src="assets/namp-settings.png" alt="NAMP settings: PHP 8.5 or 8.3, ports, HTTPS and backup options" loading="lazy">
+            <img class="shot" src="assets/namp-settings.png" alt="NAMP settings: PHP version, ports, HTTPS, network sharing and backup options" loading="lazy">
           </div>
           <div>
             <h3>One download. Nothing else to install.</h3>
-            <p>Apache 2.4.71, PHP 8.5.13 and 8.3.37, MariaDB 11.8 LTS and phpMyAdmin 5.2.3 come in a single 110 MB installer, Visual C++ runtime included.</p>
+            <p>Apache 2.4.71, PHP 8.6.1, 8.5.14 and 8.3.38, MariaDB 11.8 LTS and phpMyAdmin 5.2.3 come in a single 138 MB installer, Visual C++ runtime included.</p>
             <p>Switch PHP versions in Settings, open phpMyAdmin already logged in, and connect from PHP with <code>127.0.0.1</code>, user <code>root</code>, no password. Close the window and everything stops safely.</p>
           </div>
         </div>
@@ -374,7 +374,7 @@
       </div>
     </div>
     <div class="rail">
-      <div class="note lined"><span class="k">Laravel</span><h4>Laravel apps</h4><p>Point a site at your project's public folder. Rewrites work out of the box.</p></div>
+      <div class="note lined"><span class="k">Laravel</span><h4>Laravel apps</h4><p>Pick your project folder and NAMP serves its public folder. Rewrites work out of the box.</p></div>
       <div class="note pink"><span class="k">WordPress</span><h4>WordPress sites</h4><p>MariaDB, mod_rewrite and HTTPS ready for pretty permalinks.</p></div>
       <div class="note grid"><span class="k">Plain PHP</span><h4>Drop files, refresh</h4><p>Put files in C:\NAMP\www and open localhost.</p></div>
       <div class="note table"><span class="k">APIs</span><h4>Webhooks and APIs</h4><p>Call https://yoursite.local from PHP with cURL - NAMP's certificate is trusted.</p></div>
@@ -428,6 +428,10 @@
           <p>Host <code>127.0.0.1</code> (or <code>localhost</code>), port <code>3306</code>, user <code>root</code>, empty password - the same as XAMPP, so most projects work without changes.</p>
         </details>
         <details>
+          <summary>Can I open my sites on my phone?</summary>
+          <p>Yes. Turn on "Open my sites on phones" in Settings. Each site then gets its own address in your network, shown on the Sites page. It uses plain HTTP, and everyone in the same network can open your sites while it is on.</p>
+        </details>
+        <details>
           <summary>Which Windows versions?</summary>
           <p>Windows 11, 64-bit. Windows 10 64-bit should work too.</p>
         </details>
@@ -444,12 +448,12 @@
     <div class="wrap">
       <div class="dots"><h2>Your local server, sorted.</h2><p class="sub">One installer. Free forever.</p></div>
       <div class="cta">
-        <a class="btn primary" href="https://github.com/abdulrehman-mr/namp/releases/download/v1.0.0/NAMP-Setup-1.0.0.exe">
+        <a class="btn primary" href="https://github.com/abdulrehman-mr/namp/releases/download/v1.0.1/NAMP-Setup-1.0.1.exe">
           <svg viewBox="0 0 16 16" fill="currentColor"><path d="M0 2.3 6.5 1.4v6.2H0zM7.3 1.3 16 0v7.6H7.3zM0 8.4h6.5v6.2L0 13.7zm7.3 0H16V16l-8.7-1.2z"/></svg>
-          Download NAMP 1.0.0
+          Download NAMP 1.0.1
         </a>
       </div>
-      <p class="hash">SHA-256 F305A88C52B844E2C3F246CE44564EB6E115BA98ED3C845397B9AF7A25D24B1A</p>
+      <p class="hash">SHA-256 5ECC84402E1A57B6E63E17446D8C0BC80970899CDD0F5A9778AE4BC3E6A5D1F8</p>
     </div>
   </section>
 </main>
@@ -460,7 +464,7 @@
     <nav>
       <a href="#features">Features</a>
       <a href="#faq">FAQ</a>
-      <a href="https://github.com/abdulrehman-mr/namp/releases/download/v1.0.0/NAMP-Setup-1.0.0.exe">Download</a>
+      <a href="https://github.com/abdulrehman-mr/namp/releases/download/v1.0.1/NAMP-Setup-1.0.1.exe">Download</a>
       <a href="https://lvato.com/?utm_source=namp&amp;utm_medium=landing&amp;utm_campaign=footer" target="_blank" rel="noopener">Hosting</a>
     </nav>
   </div>

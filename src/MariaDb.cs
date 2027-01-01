@@ -55,7 +55,11 @@ namespace Namp
                 int spid = Native.GetServicePid(ServiceName);
                 if (spid > 0) return spid;
             }
-            // Process mode (rescue / fallback): our own mariadbd.exe from this NAMP folder.
+            // Process mode (rescue / fallback): the server this NAMP started itself...
+            var own = proc;
+            try { if (own != null && !own.HasExited) return own.Id; } catch { }
+            // ...or one from an earlier session that is still working on NAMP's data. Any other mariadbd.exe, even one
+            // started from this folder (a test server, another tool), has its own data: never wait for it or stop it.
             foreach (var exe in new[] { Server, Paths.MariaBin("mysqld.exe", "mysqld.exe") })
             {
                 string name = Path.GetFileNameWithoutExtension(exe);
@@ -64,12 +68,20 @@ namespace Namp
                     using (p)
                     {
                         string path = Native.GetProcessPath(p.Id);
-                        if (path != null && string.Equals(Path.GetFullPath(path), Path.GetFullPath(exe), StringComparison.OrdinalIgnoreCase))
+                        if (path != null && string.Equals(Path.GetFullPath(path), Path.GetFullPath(exe), StringComparison.OrdinalIgnoreCase) && UsesOurData(p.Id))
                             return p.Id;
                     }
                 }
             }
             return 0;
+        }
+
+        static bool UsesOurData(int pid)
+        {
+            string file = Path.Combine(Paths.Data, "ibdata1"); // InnoDB keeps this open from start to stop
+            if (!File.Exists(file)) return false;
+            var users = Native.ProcessesUsingFile(file);
+            return users == null || users.Contains(pid); // null = Windows cannot tell (unusual file system)
         }
 
         public bool IsRunning { get { return FindPid() != 0; } }
@@ -146,7 +158,7 @@ namespace Namp
         // ------------------------------------------------------------------
         // Start (with automatic recovery)
         // ------------------------------------------------------------------
-        public bool Start(Func<string, string, bool> confirm)
+        public bool Start(Func<string, string, string, bool> confirm)
         {
             if (IsRunning && Util.CanConnect(Port))
             {
@@ -220,13 +232,12 @@ namespace Namp
             ReportErrors(errors);
 
             string snapInfo = Backups.LatestSnapshot() != null ? Backups.LatestSnapshot().Time.ToString("g") : "none";
-            bool ok = confirm("MariaDB needs repair",
-                "MariaDB could not start - its data files were damaged (most likely by a power cut).\n\n" +
-                "NAMP can repair it automatically:\n" +
-                "  1. Open the data in safe mode, export everything and rebuild clean data files.\n" +
-                "  2. If that fails, restore the last good snapshot (taken " + snapInfo + ").\n" +
-                "  3. If that fails, rebuild from the automatic SQL backups.\n\n" +
-                "Nothing is deleted - the damaged files are kept in:\n" + Paths.Quarantine + "\n\nRepair now?");
+            bool ok = confirm("The database needs a repair",
+                "MariaDB could not start because its data files are damaged, most likely by a power cut. NAMP can repair this by itself:\n\n" +
+                "1.  Open the data in safe mode and rebuild clean files from it\n" +
+                "2.  If that fails, go back to the last safe copy (" + snapInfo + ")\n" +
+                "3.  If that fails, rebuild from the automatic backups\n\n" +
+                "Nothing is deleted. The damaged files are kept in\n" + Paths.Quarantine, "Repair now");
             if (!ok)
             {
                 Log.Warn("recovery", "Repair postponed by user. Start MariaDB again to run the repair.");
@@ -554,6 +565,7 @@ namespace Namp
             ExpectedRunning = false;
             int pid = FindPid();
             if (pid == 0) return true; // already stopped (if it died on its own the state stays "running" = unclean)
+            Backups.Interrupt();
             Log.Info("mariadb", "Stopping MariaDB (writing all data safely to disk)...");
             bool clean = false;
             var st = ServiceStatus();
@@ -647,9 +659,9 @@ namespace Namp
             return Paths.ClientCnf;
         }
 
-        public RunResult RunTool(string exe, string args, int timeoutMs, Stream stdin = null, Stream stdout = null)
+        public RunResult RunTool(string exe, string args, int timeoutMs, Stream stdin = null, Stream stdout = null, Func<bool> cancel = null)
         {
-            return Util.Run(exe, "--defaults-file=" + Util.Q(Cnf()) + " " + args, timeoutMs, null, null, stdin, stdout);
+            return Util.Run(exe, "--defaults-file=" + Util.Q(Cnf()) + " " + args, timeoutMs, null, null, stdin, stdout, cancel);
         }
 
         RunResult RunClientAsRoot(string args, Stream stdin)
@@ -664,11 +676,18 @@ namespace Namp
             if (!r.Ok)
             {
                 workingCnf = null;
-                error = r.Output.Trim();
+                error = CleanError(r.Output);
                 return null;
             }
             error = null;
             return r.Output.Replace("\r\n", "\n").Split('\n').Where(l => l.Length > 0).Select(l => l.Split('\t')).ToList();
+        }
+
+        /// <summary>"ERROR 1007 (HY000) at line 1: Can't create ..." becomes "Can't create ... (error 1007)".</summary>
+        static string CleanError(string output)
+        {
+            var m = Regex.Match(output, @"^ERROR (\d+) \(\w+\)[^:]*: (.+?)\s*$", RegexOptions.Multiline);
+            return m.Success ? m.Groups[2].Value + " (error " + m.Groups[1].Value + ")" : output.Trim();
         }
 
         public bool Exec(string sql, out string error)
@@ -760,6 +779,10 @@ namespace Namp
         }
 
         static readonly object SqlLock = new object();
+        static int interruptions;
+
+        /// <summary>The database is about to stop: a backup that is still running is dropped quietly and made again next time.</summary>
+        public static void Interrupt() { Interlocked.Increment(ref interruptions); }
 
         public static SnapshotInfo LatestSnapshot()
         {
@@ -842,10 +865,11 @@ namespace Namp
                 string err;
                 var dbs = db.ListDatabases(false, out err);
                 if (err != null) { Log.Warn("backup", "Automatic backup skipped: " + err); return 0; }
-                int written = 0;
+                int written = 0, started = interruptions;
                 foreach (var d in dbs)
                 {
                     if (BackupDatabase(db, d.Name, false) != null) written++;
+                    if (interruptions != started) return written; // not recorded as done, so it runs again after the next start
                 }
                 Util.WriteAtomic(Paths.BackupStateFile, Util.StateTime());
                 if (dbs.Count > 0)
@@ -871,6 +895,9 @@ namespace Namp
         {
             string dir = BackupDirFor(dbName);
             Directory.CreateDirectory(dir);
+            // Half-written files from a power cut (one that is being written right now is locked and stays)
+            foreach (var old in Directory.GetFiles(dir, "*.part")) { try { File.Delete(old); } catch { } }
+            int started = interruptions;
             string final = Path.Combine(dir, SafeName(dbName) + "_" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".sql.gz");
             string part = final + ".part";
             string hashFile = Path.Combine(dir, ".last-hash");
@@ -885,7 +912,7 @@ namespace Namp
                     {
                         r = db.RunTool(db.Dump, "--single-transaction --routines --events --triggers --skip-dump-date " +
                             "--add-drop-database --hex-blob --default-character-set=utf8mb4 --databases " + Util.Q(dbName),
-                            6 * 3600 * 1000, null, hs);
+                            6 * 3600 * 1000, null, hs, () => interruptions != started);
                     }
                     fs.Flush(true);
                 }
@@ -895,7 +922,8 @@ namespace Namp
             if (!r.Ok)
             {
                 File.Delete(part);
-                Log.Warn("backup", "Backup of " + dbName + " failed: " + r.Output.Trim());
+                if (interruptions != started) Log.Info("backup", "Backup of " + dbName + " was cut short because the database is stopping - it is made again after the next start.");
+                else Log.Warn("backup", "Backup of " + dbName + " failed: " + r.Output.Trim());
                 return null;
             }
             string last = File.Exists(hashFile) ? File.ReadAllText(hashFile).Trim() : "";

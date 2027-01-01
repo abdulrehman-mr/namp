@@ -1,26 +1,26 @@
-﻿# Runs the end-to-end self-test against a fresh copy of the staged stack.
-#   -PhpDir <folder>  test with a different PHP build (e.g. build\extract\php85)
-param([string]$PhpDir, [string]$Log = 'selftest.log')
+# Runs the end-to-end self-test against fresh copies of the staged stack,
+# once per PHP version, side by side (each run has its own folder and ports).
+#   -Php 8.5          test only these versions
+param([string[]]$Php = @('8.5', '8.6', '8.3'))
 $ErrorActionPreference = 'Stop'
 $Build = $PSScriptRoot
-$t = Join-Path $Build 'testenv'
-if (Test-Path $t) { cmd /c rd /s /q "\\?\$t" }
-robocopy (Join-Path $Build 'stage') $t /E /NFL /NDL /NJH /NJS /NP /XF vc_redist.x64.exe | Out-Null
-if ($PhpDir) {
-    $ssl = Join-Path $t 'php\extras\ssl\cacert.pem'
-    $keep = Join-Path $Build 'cacert.tmp'
-    Copy-Item $ssl $keep -Force
-    Remove-Item (Join-Path $t 'php') -Recurse -Force
-    robocopy $PhpDir (Join-Path $t 'php') /E /NFL /NDL /NJH /NJS /NP | Out-Null
-    Copy-Item $keep (Join-Path $t 'php\extras\ssl\cacert.pem') -Force
-    $v = (& (Join-Path $t 'php\php.exe') -r 'echo PHP_VERSION;')
-    $vj = Get-Content (Join-Path $t 'versions.json') -Raw | ConvertFrom-Json
-    $vj.Php = $v
-    $vj | ConvertTo-Json | Set-Content (Join-Path $t 'versions.json') -Encoding ASCII
-    Write-Host "Testing with PHP $v"
+$runs = @()
+$offset = 0
+foreach ($v in $Php) {
+    $t = Join-Path $Build "testenv\$v"
+    if (Test-Path $t) { cmd /c rd /s /q "\\?\$t" }
+    robocopy (Join-Path $Build 'stage') $t /E /MT:8 /NFL /NDL /NJH /NJS /NP /XF vc_redist.x64.exe | Out-Null
+    $log = Join-Path $Build "selftest-$v.log"
+    $p = Start-Process (Join-Path $Build 'NAMP-SelfTest.exe') -ArgumentList '--selftest', "`"$t`"", $offset, $v -PassThru -WindowStyle Hidden -RedirectStandardOutput $log
+    $null = $p.Handle # keeps ExitCode readable
+    $runs += @{ Php = $v; Process = $p; Log = $log }
+    $offset += 100
 }
-& (Join-Path $Build 'NAMP-SelfTest.exe') --selftest $t *> (Join-Path $Build $Log)
-$code = $LASTEXITCODE
-Select-String -Path (Join-Path $Build $Log) -Pattern '^(PASS|FAIL)|^      |TESTS' | ForEach-Object { $_.Line }
-exit $code
-
+$failed = 0
+foreach ($r in $runs) {
+    $r.Process.WaitForExit()
+    Write-Host "== PHP $($r.Php): exit $($r.Process.ExitCode)"
+    Select-String -Path $r.Log -Pattern '^(PASS|FAIL)|^      |TESTS' | ForEach-Object { $_.Line }
+    if ($r.Process.ExitCode -ne 0) { $failed++ }
+}
+exit $failed

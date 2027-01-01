@@ -87,6 +87,8 @@ namespace Namp
             bool hostsOk = Hosts.Sync(domains, out err);
             if (!hostsOk) Log.Error("helper", "hosts file: " + err);
 
+            SyncFirewall(s.LanAccess);
+
             int certs = 0;
             if (s.EnableHttps && Ssl.EnsureCa())
             {
@@ -101,6 +103,29 @@ namespace Namp
                 lastStatus = status;
             }
             try { Util.WriteAtomic(StatusFile, Util.StateTime() + "|" + status); } catch { }
+        }
+
+        public const string FirewallRule = "NAMP Apache (local network)";
+        static bool? firewallState;
+
+        /// <summary>Opens Apache to the local network only while network sharing is switched on.</summary>
+        static void SyncFirewall(bool on)
+        {
+            if (firewallState == on) return;
+            try
+            {
+                Util.Run("netsh.exe", "advfirewall firewall delete rule name=\"" + Helper.FirewallRule + "\"", 30000);
+                if (on)
+                {
+                    var r = Util.Run("netsh.exe", "advfirewall firewall add rule name=\"" + FirewallRule + "\" dir=in action=allow protocol=TCP " +
+                        "program=\"" + Paths.HttpdExe + "\" profile=any enable=yes", 30000);
+                    if (!r.Ok) { Log.Warn("helper", "Firewall rule: " + r.Output.Trim()); return; }
+                    Log.Info("helper", "Firewall: Apache allowed on the local network.");
+                }
+                else Log.Info("helper", "Firewall: network access for Apache removed.");
+                firewallState = on;
+            }
+            catch (Exception ex) { Log.Warn("helper", "Firewall: " + ex.Message); }
         }
 
         // ------------------------------------------------------------------
@@ -274,6 +299,8 @@ namespace Namp
                     Native.DeleteServiceByName(name);
                 }
                 Ssl.Untrust();
+                Configs.RemovePhpFromPath();
+                Util.Run("netsh.exe", "advfirewall firewall delete rule name=\"" + Helper.FirewallRule + "\"", 30000);
                 string err;
                 Hosts.Sync(new string[0], out err);
             }

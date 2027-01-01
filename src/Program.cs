@@ -1,9 +1,17 @@
 using System;
 using System.Diagnostics;
 using System.Linq;
+using System.Reflection;
 using System.Security.Principal;
 using System.Threading;
 using System.Windows.Forms;
+
+[assembly: AssemblyTitle("NAMP")]
+[assembly: AssemblyProduct("NAMP")]
+[assembly: AssemblyCompany("Lvato")]
+[assembly: AssemblyCopyright("Free local server by Lvato")]
+[assembly: AssemblyVersion(Namp.Versions.Namp)]
+[assembly: AssemblyFileVersion(Namp.Versions.Namp)]
 
 namespace Namp
 {
@@ -14,10 +22,8 @@ namespace Namp
         [STAThread]
         static int Main(string[] args)
         {
-            if (args.Length > 2 && args[0] == "--preview")
-                return SelfTest.Preview(args[1], args[2], args.Contains("--demo"));
             if (args.Length > 0 && args[0] == "--selftest")
-                return SelfTest.Run(args.Length > 1 ? args[1] : null);
+                return SelfTest.Run(args.Length > 1 ? args[1] : null, args.Length > 2 ? int.Parse(args[2]) : 0, args.Length > 3 ? args[3] : null);
 
             Paths.Init(AppDomain.CurrentDomain.BaseDirectory);
 
@@ -69,23 +75,6 @@ namespace Namp
                 Native.SetForegroundWindow(p.MainWindowHandle);
                 return;
             }
-        }
-
-        /// <summary>Run by the uninstaller: stop + remove the service and the hosts entries. Data is kept.</summary>
-        static int UninstallCleanup()
-        {
-            try
-            {
-                Settings.Current = Settings.Load();
-                Stack.Apache.KillAll();
-                Stack.Db.Stop(120);
-                Stack.Db.RemoveService();
-                Ssl.Untrust();
-                string err;
-                Hosts.Sync(new string[0], out err);
-            }
-            catch { }
-            return 0;
         }
     }
 }

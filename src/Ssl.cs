@@ -163,7 +163,7 @@ namespace Namp
 
         static void Trust()
         {
-            if (IsTrusted()) return;
+            if (Stack.TestMode || IsTrusted()) return; // tests never touch the certificates Windows trusts
             try
             {
                 Untrust(); // remove roots from an older NAMP CA
@@ -202,7 +202,7 @@ namespace Namp
             string crt = CertFile(name), key = KeyFile(name);
             var dns = dnsNames.ToList();
             var ipList = (ips ?? new string[0]).ToList();
-            if (CertIsGood(crt, key, dns)) return true;
+            if (CertIsGood(crt, key, dns.Concat(ipList).ToList())) return true;
 
             string csr = Path.Combine(SitesDir, name + ".csr");
             string ext = Path.Combine(SitesDir, name + ".ext");
@@ -254,12 +254,21 @@ namespace Namp
                     string sans = "";
                     foreach (X509Extension e in c.Extensions)
                         if (e.Oid.Value == "2.5.29.17") sans = e.Format(false);
-                    return dns.All(d => sans.Contains("=" + d));
+                    // Windows prints "DNS Name=a.local, IP Address=0000:...:0001" - compare whole, normalized values.
+                    var covered = new HashSet<string>(sans.Split(',').Select(p => NormalizeName(p.Substring(p.IndexOf('=') + 1))));
+                    return dns.All(d => covered.Contains(NormalizeName(d)));
                 }
             }
             catch { return false; }
         }
 
+        /// <summary>Same text for the same name or address ("::1" and "0000:0000:...:0001" are equal).</summary>
+        static string NormalizeName(string name)
+        {
+            name = name.Trim().ToLowerInvariant();
+            System.Net.IPAddress ip;
+            return System.Net.IPAddress.TryParse(name, out ip) ? ip.ToString() : name;
+        }
         public static bool IsLocalTld(string domain)
         {
             return LocalTlds.Any(t => domain == t || domain.EndsWith("." + t));
